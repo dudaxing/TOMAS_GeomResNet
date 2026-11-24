@@ -1,0 +1,88 @@
+{
+  "sec3_4_convergence_gamma60": {
+    "desired_contact_area": 60.0,
+    "initial_J": 214.3985939640489,
+    "final_J": 33.397260212997224,
+    "final_contact_area": 59.28010898369135,
+    "elapsed_sec": 8.007358312606812
+  },
+  "sec3_5a_pareto": [
+    {
+      "target_gamma": 50.0,
+      "achieved_gamma": 50.99742987038765,
+      "dissipated_power": 25.77543793108181,
+      "fluid_vol_frac": 0.9219704777281731,
+      "elapsed_sec": 5.057757139205933
+    },
+    {
+      "target_gamma": 55.0,
+      "achieved_gamma": 54.27179406426843,
+      "dissipated_power": 37.585844207680026,
+      "fluid_vol_frac": 0.8833840209781522,
+      "elapsed_sec": 5.098939418792725
+    },
+    {
+      "target_gamma": 60.0,
+      "achieved_gamma": 59.28010898369135,
+      "dissipated_power": 33.397260212997224,
+      "fluid_vol_frac": 0.8635303210045249,
+      "elapsed_sec": 8.007358312606812
+    },
+    {
+      "target_gamma": 65.0,
+      "achieved_gamma": 66.08420514162445,
+      "dissipated_power": 41.946877439955,
+      "fluid_vol_frac": 0.8911890187431786,
+      "elapsed_sec": 5.073174476623535
+    },
+    {
+      "target_gamma": 70.0,
+      "achieved_gamma": 70.27679787636089,
+      "dissipated_power": 37.309232846672735,
+      "fluid_vol_frac": 0.8952259025495186,
+      "elapsed_sec": 5.064796447753906
+    },
+    {
+      "target_gamma": 75.0,
+      "achieved_gamma": 75.20724479066651,
+      "dissipated_power": 40.86131056229364,
+      "fluid_vol_frac": 0.8533360283420205,
+      "elapsed_sec": 5.409149646759033
+    },
+    {
+      "target_gamma": 80.0,
+      "achieved_gamma": 79.12551673489268,
+      "dissipated_power": 38.16899063205227,
+      "fluid_vol_frac": 0.9269734970873651,
+      "elapsed_sec": 5.180546045303345
+    }
+  ],
+  "sec3_5b_validation_gamma50": {
+    "decoder_J": 25.77543793108181,
+    "decoder_contact_area": 50.99742987038765,
+    "true_J": 25.72403687107706,
+    "true_contact_area": 47.45496165042837,
+    "rel_err_J_pct": 0.19981723810442398,
+    "rel_err_contact_area_pct": 7.46490587444674,
+    "paper_decoder_J": 22.13,
+    "paper_true_J": 22.72,
+    "paper_decoder_Gamma": 50.0,
+    "paper_true_Gamma": 51.08,
+    "validation_sec": 42.517621994018555
+  },
+  "sec3_5c_velocity_comparison_gamma60": {
+    "homogenized_max_vel_nodal": 2.9999999999999956,
+    "homogenized_max_vel_interior": 2.8940049753834614,
+    "homogenized_max_vel_elem_avg": 2.7801850631087492,
+    "fullscale_max_vel_nodal": 3.68390747774731,
+    "fullscale_max_vel_interior": 3.68390747774731,
+    "fullscale_max_vel_cell_avg": 2.664018423330762,
+    "fullscale_mesh": [
+      300,
+      300
+    ],
+    "fullscale_solve_sec": 2.2250306606292725,
+    "paper_ansys_max_vel": 2.87,
+    "paper_homog_max_vel": 2.81
+  }
+}

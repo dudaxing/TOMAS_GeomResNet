@@ -1,0 +1,38 @@
+{
+  "sec3_2_orientation_only": {
+    "dissipated_power_decoder_C": 27.28010647927304,
+    "dissipated_power_true_C": 22.86669426748526,
+    "paper_dissipated_power": 15.1,
+    "elapsed_sec": 16.84479784965515
+  },
+  "sec3_3a_volume_constraint": {
+    "desired_fluid_vf": 0.75,
+    "dissipated_power": 11.98490091533331,
+    "contact_area": 100.61518396705844,
+    "achieved_fluid_vf": 0.7919959416573474,
+    "paper_dissipated_power": 9.61,
+    "paper_contact_area": 75.69,
+    "elapsed_sec": 16.910327672958374
+  },
+  "sec3_3b_contact_area_matched": {
+    "desired_contact_area": 100.61518396705844,
+    "dissipated_power": 8.984735065397851,
+    "achieved_contact_area": 101.23268547794783,
+    "elapsed_sec": 17.52874779701233
+  },
+  "sec3_3b_contact_area_paper7569": {
+    "desired_contact_area": 75.69,
+    "decoder_dissipated_power": 7.553201675223046,
+    "decoder_contact_area": 75.80127932212855,
+    "true_dissipated_power": 7.505532577132563,
+    "true_contact_area": 72.30807068538667,
+    "rel_err_dissipated_power_pct": 0.6351194615518531,
+    "rel_err_contact_area_pct": 4.831007940926647,
+    "paper_decoder_J": 7.56,
+    "paper_true_J": 7.87,
+    "paper_decoder_Gamma": 75.69,
+    "paper_true_Gamma": 78.49,
+    "elapsed_sec": 15.88173222541809,
+    "validation_homog_sec": 103.574383020401
+  }
+}

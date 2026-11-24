@@ -1,0 +1,14 @@
+{
+  "desired_contact_area": 70.0,
+  "decoder_J": 23.250307383106623,
+  "decoder_contact_area": 70.09092548465969,
+  "decoder_fluid_vol_frac": 0.9327760029835535,
+  "true_J": 23.082923734972887,
+  "true_contact_area": 67.84925238399484,
+  "rel_err_J_pct": 0.7251405846830984,
+  "rel_err_Gamma_pct": 3.303902433556732,
+  "post_processed_min_vf": 0.03,
+  "post_processed_pillars_kept": 119,
+  "post_processed_true_gamma": 57.477310920519216,
+  "elapsed_sec": 9.407268285751343
+}

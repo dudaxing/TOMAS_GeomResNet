@@ -1,0 +1,8 @@
+{
+  "num_samples": 6899,
+  "shapely_projection_sec": 7.1043877601623535,
+  "homogenization_sec": 284.1496248245239,
+  "total_datagen_sec": 292.7770965099335,
+  "sec_per_homogenization_effective": 0.04118707418821915,
+  "num_workers": 16
+}

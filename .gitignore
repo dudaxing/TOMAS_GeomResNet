@@ -1,0 +1,17 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.ipynb_checkpoints/
+
+# Large binary model checkpoints (reproducible via scripts/02, 09, 11, 12 using data/*.npz)
+data/*.pt
+
+# Redundant MATLAB exports and temporary test files
+*.mat
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

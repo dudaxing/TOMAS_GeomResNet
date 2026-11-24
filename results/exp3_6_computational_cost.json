@@ -1,0 +1,28 @@
+{
+  "hardware": "Intel Core i9-13980HX (24 cores / 32 threads), 128 GB RAM, MKL PARDISO",
+  "offline_datagen_min": 4.88,
+  "offline_vae_train_min": 8.85,
+  "offline_total_overhead_min": 13.73,
+  "sec_per_homogenization_parallel_eff": 0.0412,
+  "online_bent_pipe_20x60_300ep_min": 0.265,
+  "online_diffuser_15x15_300ep_min": 0.133,
+  "online_bifurcated_16x16_350ep_min": 0.157,
+  "concurrent_bent_pipe_parallel_min": 247.1,
+  "concurrent_diffuser_parallel_min": 46.3,
+  "concurrent_bent_pipe_serial_matlab_min": 6804.0,
+  "concurrent_diffuser_serial_matlab_min": 1275.8,
+  "paper_reported_macbook_m2": {
+    "offline_datagen_min": 164.0,
+    "offline_vae_train_min": 90.0,
+    "offline_total_min": 254.0,
+    "online_bent_pipe_min": 32.0,
+    "online_diffuser_min": 1.5,
+    "concurrent_bent_pipe_min": 8400.0,
+    "concurrent_diffuser_min": 1575.0
+  },
+  "speedup_vs_concurrent_same_hw": {
+    "bent_pipe_online_only": 933.6,
+    "diffuser_online_only": 347.2,
+    "bent_pipe_incl_offline": 17.7
+  }
+}

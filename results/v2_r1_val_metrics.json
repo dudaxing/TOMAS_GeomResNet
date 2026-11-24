@@ -1,0 +1,17 @@
+{
+  "v2_r1_heldout_full6d_1000": {
+    "c00_med_pct": 0.951,
+    "c00_p90_pct": 3.67,
+    "c11_med_pct": 0.849,
+    "c11_p90_pct": 3.61,
+    "r2_log_c00": 0.99954,
+    "train_sec": 332.5
+  },
+  "v2_r1_on_unseen_smooth_400": {
+    "c00_med_pct": 0.432,
+    "c00_p90_pct": 1.65,
+    "c11_med_pct": 0.499,
+    "c11_p90_pct": 1.58,
+    "r2_log_c00": 0.99962
+  }
+}

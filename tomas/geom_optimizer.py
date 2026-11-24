@@ -1,0 +1,331 @@
+"""Direct Zero-Bottleneck Multiscale Fluid Topology Optimization using GeomResNetEnsemble.
+
+Replaces the 10D -> 2D VAE bottleneck with direct end-to-end differentiable super-shape
+parameterization:
+    Coordinates x -> Fourier Projection -> Coordinate NN -> Super-shape params (a,b,m,n1,n2,n3,theta)
+      -> DifferentiableGeometryLayer (exact area & perimeter: 0.00% error!)
+      -> GeomResNetEnsemble (permeability C00, C11: ~0.9% median / ~3% P90 error!)
+      -> FastFluidSolver (exact Q2-Q1 Stokes-Brinkman FEA + PARDISO adjoint)
+      -> Objective J + Constraints (Perimeter or Volume)
+"""
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+import time
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from .fluid_solver import FastFluidSolver
+from .geom_resnet_surrogate import GeomResNetEnsemble
+from .optimizer import ConstraintType, FourierProjection, apply_reflection, set_seed
+
+
+class DirectShapeNet(nn.Module):
+    """Coordinate NN outputting super-shape parameters directly in physical bounds."""
+
+    def __init__(
+        self,
+        input_dim: int,
+        mode: str = "smooth_m2",  # 'smooth_m2' (m_eff=2), 'smooth_low_m' (m_eff in {2,4,6}, n1>=2, n2,n3 in [2,8]), 'low_m', 'full_6d'
+        num_layers: int = 2,
+        num_neurons: int = 32,
+        seed: int = 77,
+    ):
+        super().__init__()
+        set_seed(seed)
+        self.mode = mode
+        if mode == "smooth_m2":
+            out_dim = 6
+        elif mode == "smooth_low_m":
+            # Per-lobe independent shape heads: 3 lobes x (a,b,n1,n2,n3) = 15 + theta(1) + lobe_logits(3) = 19
+            out_dim = 19
+        else:
+            out_dim = 7
+        self.layers = nn.ModuleList()
+        self.bn_layers = nn.ModuleList()
+        cur = input_dim
+        for _ in range(num_layers):
+            lin = nn.Linear(cur, num_neurons, dtype=torch.float64)
+            nn.init.xavier_normal_(lin.weight)
+            nn.init.zeros_(lin.bias)
+            self.layers.append(lin)
+            self.bn_layers.append(nn.BatchNorm1d(num_neurons, dtype=torch.float64))
+            cur = num_neurons
+        self.out_layer = nn.Linear(cur, out_dim, dtype=torch.float64)
+        nn.init.xavier_normal_(self.out_layer.weight, gain=0.5)
+        nn.init.zeros_(self.out_layer.bias)
+        self.act = nn.LeakyReLU()
+
+    def forward(
+        self, x: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Optional[dict]]:
+        h = x
+        for lin, bn in zip(self.layers, self.bn_layers):
+            h = self.act(bn(lin(h)))
+        raw = self.out_layer(h)
+        s = torch.sigmoid(raw)
+
+        aux = None
+        if self.mode == "smooth_m2":
+            a = 0.05 + 0.70 * s[:, 0]
+            b = 0.05 + 0.70 * s[:, 1]
+            m = torch.ones_like(a)  # m=1.0 -> m_eff = 2.0 (smooth fish/ellipse/teardrop/rounded-square)
+            n1 = 0.5 + 9.5 * s[:, 2]
+            n2 = 0.5 + 9.5 * s[:, 3]
+            n3 = 0.5 + 9.5 * s[:, 4]
+            theta = np.pi * s[:, 5]
+        elif self.mode == "smooth_low_m":
+            # 3 independent smooth parameter heads (k=0: m_eff=2, k=1: m_eff=4, k=2: m_eff=6)
+            # Bounds: a,b in [0.05, 0.75], n1 in [2.0, 10.0], n2,n3 in [2.0, 8.0] (strictly smooth, zero cusps/needles)
+            s_heads = s[:, :15].view(-1, 3, 5)
+            a_k = 0.05 + 0.70 * s_heads[:, :, 0]    # (B, 3)
+            b_k = 0.05 + 0.70 * s_heads[:, :, 1]    # (B, 3)
+            n1_k = 2.0 + 8.0 * s_heads[:, :, 2]     # (B, 3)
+            n2_k = 2.0 + 6.0 * s_heads[:, :, 3]     # (B, 3)
+            n3_k = 2.0 + 6.0 * s_heads[:, :, 4]     # (B, 3)
+            theta = np.pi * s[:, 15]
+            # Bounded logits prevent saturation across warm-started Pareto continuations!
+            lobe_logits = 3.0 * torch.tanh(raw[:, 16:19])
+            idx = torch.argmax(lobe_logits, dim=1)
+            row = torch.arange(a_k.shape[0], device=a_k.device)
+            a = a_k[row, idx]
+            b = b_k[row, idx]
+            m = (idx + 1).to(dtype=torch.float64)
+            n1 = n1_k[row, idx]
+            n2 = n2_k[row, idx]
+            n3 = n3_k[row, idx]
+            aux = {"a_k": a_k, "b_k": b_k, "n1_k": n1_k, "n2_k": n2_k, "n3_k": n3_k, "lobe_logits": lobe_logits}
+        elif self.mode == "low_m":
+            a = 0.05 + 0.70 * s[:, 0]
+            b = 0.05 + 0.70 * s[:, 1]
+            m = 0.55 + 2.85 * s[:, 2]  # round(m) in {1, 2, 3} -> m_eff in {2, 4, 6}
+            n1 = 0.5 + 9.5 * s[:, 3]
+            n2 = 0.5 + 9.5 * s[:, 4]
+            n3 = 0.5 + 9.5 * s[:, 5]
+            theta = np.pi * s[:, 6]
+        elif self.mode == "full_6d":
+            a = 0.05 + 0.70 * s[:, 0]
+            b = 0.05 + 0.70 * s[:, 1]
+            m = 0.55 + 10.45 * s[:, 2]  # round(m) in {1..11} -> m_eff in {2..22}
+            n1 = 0.5 + 9.5 * s[:, 3]
+            n2 = 0.5 + 9.5 * s[:, 4]
+            n3 = 0.5 + 9.5 * s[:, 5]
+            theta = np.pi * s[:, 6]
+        else:
+            raise ValueError(f"Unknown mode: {self.mode}")
+        return a, b, m, n1, n2, n3, theta, aux
+
+
+@dataclass
+class DirectOptConfig:
+    mode: str = "smooth_m2"
+    num_epochs: int = 301
+    lr: float = 4e-3
+    alpha0: float = 1.0
+    del_alpha: float = 0.1
+    grad_clip_norm: float = 0.5
+    constraint_type: ConstraintType = ConstraintType.PERIMETER
+    desired_perimeter: float = 60.0
+    desired_vol_frac: float = 0.75
+    perim_scale: float = 2.0
+    sym_x_axis: bool = True
+    sym_y_axis: bool = False
+    fourier_enabled: bool = True
+    num_fourier_terms: int = 100
+    max_radius: float = 750.0
+    min_radius: float = 15.0
+    num_layers: int = 2
+    num_neurons: int = 32
+    nn_seed: int = 77
+    snapshot_epochs: List[int] = field(default_factory=lambda: [0, 20, 100, 300])
+    re_init_j0_epoch: Optional[int] = 20
+    print_every: int = 100
+    init_state_dict: Optional[dict] = None
+
+
+def run_direct_geom_optimization(
+    solver: FastFluidSolver,
+    surrogate: GeomResNetEnsemble,
+    cfg: DirectOptConfig,
+) -> Dict:
+    """Run direct zero-bottleneck topology optimization using GeomResNetEnsemble."""
+    t0 = time.time()
+    mesh = solver.mesh
+
+    for p in surrogate.parameters():
+        p.requires_grad_(False)
+    surrogate.eval()
+
+    xy_raw = torch.tensor(mesh.elem_centers, dtype=torch.float64)
+    xy_ref, theta_signs = apply_reflection(
+        xy_raw,
+        sym_x_axis=cfg.sym_x_axis,
+        sym_y_axis=cfg.sym_y_axis,
+        mid_x=0.5 * mesh.length_x,
+        mid_y=0.5 * mesh.length_y,
+    )
+    fmap = FourierProjection(
+        mesh,
+        enabled=cfg.fourier_enabled,
+        num_terms=cfg.num_fourier_terms,
+        max_radius=cfg.max_radius,
+        min_radius=cfg.min_radius,
+    )
+    xy_feat = fmap.apply(xy_ref).detach()
+
+    net = DirectShapeNet(
+        input_dim=xy_feat.shape[1],
+        mode=cfg.mode,
+        num_layers=cfg.num_layers,
+        num_neurons=cfg.num_neurons,
+        seed=cfg.nn_seed,
+    )
+    if cfg.init_state_dict is not None:
+        net.load_state_dict(cfg.init_state_dict)
+
+    optimizer = optim.Adam(net.parameters(), amsgrad=True, lr=cfg.lr)
+    use_ste = cfg.mode != "smooth_m2"
+
+    history = {
+        "epoch": [],
+        "dissipated_power": [],
+        "contact_area": [],
+        "fluid_vol_frac": [],
+        "constraint_val": [],
+    }
+    snapshots = {}
+    J0 = 1.0
+    eps = 1e-6
+    last_state = {}
+
+    prev_threads = torch.get_num_threads()
+    torch.set_num_threads(4)
+    try:
+        for epoch in range(cfg.num_epochs):
+            optimizer.zero_grad()
+            a, b, m, n1, n2, n3, theta_raw, aux = net(xy_feat)
+            theta = theta_raw * theta_signs
+
+            if cfg.mode == "smooth_low_m":
+                # Exact vectorized evaluation of all 3 independent smooth lobe heads (m_eff in {2, 4, 6})
+                B = a.shape[0]
+                frac = epoch / max(cfg.num_epochs - 1, 1)
+                tau = max(0.05, 1.2 * (0.05 / 1.2) ** min(frac / 0.70, 1.0))
+                lobe_logits = aux["lobe_logits"]
+                w_soft = torch.softmax(lobe_logits / tau, dim=1)  # (B, 3)
+                if frac >= 0.70:
+                    idx_hard = torch.argmax(lobe_logits, dim=1)
+                    w_hard = torch.nn.functional.one_hot(idx_hard, num_classes=3).to(dtype=torch.float64)
+                    w = (w_hard - w_soft).detach() + w_soft
+                    row = torch.arange(B, device=a.device)
+                    a = aux["a_k"][row, idx_hard]
+                    b = aux["b_k"][row, idx_hard]
+                    m = (idx_hard + 1).to(dtype=torch.float64)
+                    n1 = aux["n1_k"][row, idx_hard]
+                    n2 = aux["n2_k"][row, idx_hard]
+                    n3 = aux["n3_k"][row, idx_hard]
+                else:
+                    w = w_soft
+
+                # Flatten (B, 3) -> (3*B,) ordered by lobe k=0,1,2
+                a3 = aux["a_k"].T.reshape(-1)
+                b3 = aux["b_k"].T.reshape(-1)
+                m3 = torch.cat([torch.ones(B, dtype=torch.float64), 2.0 * torch.ones(B, dtype=torch.float64), 3.0 * torch.ones(B, dtype=torch.float64)], dim=0)
+                n13 = aux["n1_k"].T.reshape(-1)
+                n23 = aux["n2_k"].T.reshape(-1)
+                n33 = aux["n3_k"].T.reshape(-1)
+                C00_3, C11_3, vf_3, per_3, std_3 = surrogate(a3, b3, m3, n13, n23, n33, use_ste_round_m=False)
+                logC00_k = torch.log10(torch.clamp(C00_3, min=1e-12)).view(3, B).T
+                logC11_k = torch.log10(torch.clamp(C11_3, min=1e-12)).view(3, B).T
+                vf_k = vf_3.view(3, B).T
+                per_k = per_3.view(3, B).T
+                std_k = std_3.mean(dim=1).view(3, B).T
+
+                C00_raw = torch.pow(10.0, torch.sum(w * logC00_k, dim=1))
+                C11_raw = torch.pow(10.0, torch.sum(w * logC11_k, dim=1))
+                solid_vf = torch.sum(w * vf_k, dim=1)
+                norm_perim = torch.sum(w * per_k, dim=1)
+                logC_std = torch.sum(w * std_k, dim=1)
+            else:
+                C00_raw, C11_raw, solid_vf, norm_perim, logC_std = surrogate(
+                    a, b, m, n1, n2, n3, use_ste_round_m=use_ste
+                )
+            C00 = C00_raw + eps
+            C11 = C11_raw + eps
+            fluid_vf = 1.0 - solid_vf
+            elem_perim = mesh.elem_dx * cfg.perim_scale * norm_perim
+
+            fluid_loss, S = solver.solve_and_objective(C00, C11, theta)
+
+            if epoch == 0 or (cfg.re_init_j0_epoch is not None and epoch == cfg.re_init_j0_epoch):
+                J0 = fluid_loss.item()
+
+            alpha = cfg.alpha0 + epoch * cfg.del_alpha
+            if cfg.constraint_type == ConstraintType.PERIMETER:
+                g = 1.0 - torch.sum(elem_perim) / cfg.desired_perimeter
+            elif cfg.constraint_type == ConstraintType.VOLUME:
+                g = torch.mean(fluid_vf) / cfg.desired_vol_frac - 1.0
+            else:
+                g = torch.tensor(0.0, dtype=torch.float64)
+
+            total_loss = fluid_loss / J0 + alpha * (g**2)
+
+            sp6_np = torch.stack([a, b, m, n1, n2, n3], dim=1).detach().cpu().numpy()
+            th_np = theta.detach().cpu().numpy()
+            G_val = torch.sum(elem_perim).item()
+            vf_val = torch.mean(fluid_vf).item()
+            J_val = fluid_loss.item()
+
+            history["epoch"].append(epoch)
+            history["dissipated_power"].append(J_val)
+            history["contact_area"].append(G_val)
+            history["fluid_vol_frac"].append(vf_val)
+            history["constraint_val"].append(g.item())
+
+            if epoch in cfg.snapshot_epochs:
+                snapshots[epoch] = {
+                    "shape_params_6": sp6_np.copy(),
+                    "theta": th_np.copy(),
+                    "dissipated_power": J_val,
+                    "contact_area": G_val,
+                    "fluid_vol_frac": vf_val,
+                }
+
+            last_state = {
+                "epoch": epoch,
+                "shape_params_6": sp6_np.copy(),
+                "theta": th_np.copy(),
+                "C00": C00.detach().cpu().numpy().copy(),
+                "C11": C11.detach().cpu().numpy().copy(),
+                "S": S.detach().cpu().numpy().copy(),
+                "dissipated_power": J_val,
+                "contact_area": G_val,
+                "fluid_vol_frac": vf_val,
+                "solid_vf_per_elem": solid_vf.detach().cpu().numpy().copy(),
+                "perim_per_elem": elem_perim.detach().cpu().numpy().copy(),
+                "logC_std_mean": float(logC_std.mean().item()),
+            }
+
+            if epoch % cfg.print_every == 0 or epoch == cfg.num_epochs - 1:
+                print(
+                    f"  [{cfg.mode}] Ep {epoch:3d}/{cfg.num_epochs-1} | J={J_val:8.4f} | "
+                    f"Gamma={G_val:6.2f} | fluid_vf={vf_val:.4f} | g={g.item():+.4f}",
+                    flush=True,
+                )
+
+            if epoch < cfg.num_epochs - 1:
+                total_loss.backward()
+                torch.nn.utils.clip_grad_norm_(net.parameters(), cfg.grad_clip_norm)
+                optimizer.step()
+    finally:
+        torch.set_num_threads(prev_threads)
+
+    return {
+        "history": history,
+        "snapshots": snapshots,
+        "final": last_state,
+        "state_dict": {k: v.clone() for k, v in net.state_dict().items()},
+        "elapsed_sec": float(time.time() - t0),
+    }
