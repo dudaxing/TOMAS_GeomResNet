@@ -603,6 +603,36 @@ class FastFluidSolver:
         dissipated_power = 0.5 * torch.sum(e_mu + rot_P_00 * e_x + rot_P_11 * e_y + rot_P_01 * e_xy)
         return dissipated_power, S
 
+    def solve_and_objective_tensor(
+        self,
+        C_00: torch.Tensor,
+        C_11: torch.Tensor,
+        C_01: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Solve Stokes-Brinkman FEA directly for a general 2x2 symmetric positive-definite
+        permeability tensor C = [[C_00, C_01], [C_01, C_11]] (e.g. globally fixed hexagonal lattice
+        with internal obstacle rotation).
+
+        Computes exact analytical inverse P = C^{-1}:
+            det = C_00 * C_11 - C_01^2
+            P_00 = C_11 / det,  P_11 = C_00 / det,  P_01 = -C_01 / det
+        """
+        det = torch.clamp(C_00 * C_11 - C_01 * C_01, min=1e-18)
+        P_00 = C_11 / det
+        P_11 = C_00 / det
+        P_01 = -C_01 / det
+
+        S = _FastStokesSolveFn.apply(P_00, P_11, P_01, self)
+
+        u_e = S[self.edof_vel_t]  # (nel, 18)
+        e_mu = torch.einsum("ei,ij,ej->e", u_e, self.Amu_18_t, u_e)
+        e_x = torch.einsum("ei,ij,ej->e", u_e, self.AalphaX_18_t, u_e)
+        e_y = torch.einsum("ei,ij,ej->e", u_e, self.AalphaY_18_t, u_e)
+        e_xy = torch.einsum("ei,ij,ej->e", u_e, self.AalphaXY_18_t, u_e)
+
+        dissipated_power = 0.5 * torch.sum(e_mu + P_00 * e_x + P_11 * e_y + P_01 * e_xy)
+        return dissipated_power, S
+
     def get_nodal_velocity_magnitude(self, S: torch.Tensor) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return (X_grid, Y_grid, U_mag) on the (2*nely+1, 2*nelx+1) velocity node grid."""
         S_np = S.detach().cpu().numpy()

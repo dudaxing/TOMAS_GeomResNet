@@ -198,6 +198,70 @@ def project_shapely_polygons_to_density(
     return density
 
 
+def project_shapely_polygons_to_hex_density(
+    polygons: List[Polygon],
+    nelx: int,
+    nely: int,
+    lx: float,
+    ly: float,
+    phi: float = 60.0,
+    shape_scale: float = 0.5,
+    flip_inside_out: bool = True,
+) -> np.ndarray:
+    """Project Shapely polygons (defined in [-1, 1]^2) onto a tilted parallelogram / 60-deg rhombus
+    FEA grid (nelx, nely) with exact Wigner-Seitz periodic wrapping so obstacles are 100% undistorted!
+
+    Matches FastFluidHomogenizer's exact element layout:
+      - x_img has shape (num_polys, nelx, nely); homogenizer transposes to (nely, nelx) where
+        row iy=0 is TOP (+y) and row iy=nely-1 is BOTTOM (-y), matching fluidHomogenization.m.
+      - Primitive lattice vectors: a1 = (lx, 0), a2 = (ly / tan(phi), ly).
+      - Each physical element center (x_phys, y_phys) is mapped to its minimum-norm periodic image
+        (x_ws, y_ws) inside the regular hexagonal Wigner-Seitz Voronoi cell before testing containment.
+      - shape_scale = 0.5 maps [-1, 1] super-shape coords to [-0.5, 0.5] physical units (identical
+        absolute obstacle size as unit-square cell).
+    """
+    phi_rad = np.deg2rad(phi)
+    a1 = np.array([lx, 0.0], dtype=np.float64)
+    a2 = np.array([ly / np.tan(phi_rad), ly], dtype=np.float64)
+
+    # Element centers in (ix, iy) indexing where iy=0 -> top (+0.5), iy=nely-1 -> bottom (-0.5)
+    u_1d = (np.arange(nelx, dtype=np.float64) + 0.5) / nelx - 0.5
+    v_1d = 0.5 - (np.arange(nely, dtype=np.float64) + 0.5) / nely
+    UU, VV = np.meshgrid(u_1d, v_1d, indexing="ij")  # shape (nelx, nely)
+
+    x_phys = (UU * a1[0] + VV * a2[0]).ravel()
+    y_phys = (UU * a1[1] + VV * a2[1]).ravel()
+
+    # Exact Wigner-Seitz periodic wrapping via 9 nearest lattice translations k1*a1 + k2*a2
+    best_x = x_phys.copy()
+    best_y = y_phys.copy()
+    best_r2 = best_x**2 + best_y**2
+    for k1 in (-1, 0, 1):
+        for k2 in (-1, 0, 1):
+            if k1 == 0 and k2 == 0:
+                continue
+            cx = x_phys + k1 * a1[0] + k2 * a2[0]
+            cy = y_phys + k1 * a1[1] + k2 * a2[1]
+            r2 = cx**2 + cy**2
+            better = r2 < best_r2
+            best_r2[better] = r2[better]
+            best_x[better] = cx[better]
+            best_y[better] = cy[better]
+
+    # Convert physical Wigner-Seitz coordinates to super-shape [-1, 1] coordinates
+    qx = best_x / shape_scale
+    qy = best_y / shape_scale
+
+    num_blobs = len(polygons)
+    density = np.zeros((num_blobs, nelx, nely), dtype=np.uint8)
+    for b, poly in enumerate(polygons):
+        mask = shapely.contains_xy(poly, qx, qy)
+        density[b, :, :] = mask.reshape((nelx, nely)).astype(np.uint8)
+    if flip_inside_out:
+        return (1 - density).astype(np.uint8)
+    return density
+
+
 def generate_random_super_shapes(
     num_shapes: int,
     shape_extents: SuperShapeExtents,

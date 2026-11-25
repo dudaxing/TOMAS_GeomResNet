@@ -49,22 +49,43 @@ Full Python/MKL-PARDISO reproduction of **TOMAS** (*Padhy et al., 2024, Structur
 
 ---
 
+## Hexagonal Lattice Branch (`feat/hexagonal-lattice`)
+
+This branch systematically evaluates the hydrodynamic and multiscale optimization impact of replacing the Cartesian **Square** unit-cell arrangement with a **Staggered Hexagonal (Triangular) Lattice** ($\phi = 60^\circ$) across two lattice normalizations (**Equal Unit-Cell Area** $A_{\text{hex}}=1$ and **Equal Center-to-Center Pitch** $L_h=1$, $+15.47\%$ pillar density / $+7.46\%$ surface-area density) and two rotation paradigms:
+
+1. **Phase 1 — `Hex-Local` (`HexLocalResNetEnsemble`, 6,000 shapes, 5-Ensemble)**: TOMAS-equivalent local-frame rotation $\mathbf{R}(\theta)\mathbf{C}_{\text{hex}}(0)^{-1}\mathbf{R}(\theta)^T$ for strict single-variable A/B comparison (`C00` Med `0.35%`, `C11` Med `0.28%`, Frob Med `0.37%`, $R^2=0.99955$).
+2. **Phase 2 — `Hex-Global` (`HexGlobalTensorResNetEnsemble`, 3,600 base $\to$ 43,200 $12\times D_6$ symmetry-augmented shapes, 5-Ensemble)**: Globally fixed staggered hexagonal lattice with internal obstacle rotation $\theta_{\text{in}} \in [0, 2\pi)$ predicting a **guaranteed-SPD full $2\times 2$ symmetric permeability tensor** $(C_{00}, C_{11}, C_{01})$ (`0` SPD violations, `C00` Med `0.50%`, `C11` Med `0.56%`, Tensor Frob Med `1.15%`, $R^2=0.99987$).
+
+### Key Hexagonal vs. Square Findings
+- **Analytical & Unit-Cell Physics**: Verified against Sangani & Acrivos (1982) and Gebart (1992). Hexagonal equal-area packing delivers **$+2.0\%$ ($v_s=0.25$) $\to$ $+39\%$ ($v_s=0.50$) $\to$ $2.51\times$ ($v_s=0.65$) $\to$ $5.79\times$ ($v_s=0.72$)** higher permeability than square packing, and is nearly **$6\times$ more rotationally isotropic** (max local-frame rotation tensor mismatch `21.05%` vs Square's `119.94%`).
+- **Multiscale Benchmarks (`smooth_low_m`, `nn_seed=2026`, 100% audited via $150\times 150$ FEA)**:
+  - **Bent Pipe Area ($\Gamma \ge 75.69$)**: All 4 Hex modes beat Square (`7.46`) & Paper (`7.56`), reaching **$J = 7.10$** (`hex_global_eq_area`) and **$J = 7.11$** (`hex_local_eq_area`, err `0.09%`).
+  - **Diffuser Pareto ($\Gamma = 80$)**: **`hex_global_eq_pitch` achieves $J = 38.27$** (err `0.85%`), beating both Square (`40.91`) and Paper Fig. 14 (`39.0`), while extending the `smooth_m2` ceiling from $\Gamma=71.2 \to 73.4$.
+  - **Ground-Truth $300\times 300$ Explicit Staggered Stokes**: On explicit physical obstacles in $[0,2]^2$, staggered hexagonal arrays reduce peak jet velocity overshoot (`max|u| = 3.00` vs Square's `4.34` at $\Gamma=80$ for `hex_global_eq_pitch`) and substantially lower explicit viscous dissipation across most modes (`J_fs = 68.7–185.8` vs Square's `313.5` at $\Gamma=60$; `543.4–973.8` vs `1126.8` at $\Gamma=80$, with `hex_global_eq_area` at `1398.7`).
+
+![Hexagonal Unit-Cell Physics](figures/fig_hex_unit_cell_physics.png)
+![Hexagonal Diffuser Pareto](figures/fig_hex_diffuser_pareto.png)
+![Hexagonal Explicit 300x300 Stokes](figures/fig_hex_fullscale_stokes_comparison.png)
+
+---
+
 ## Repository Structure
 
 ```text
 TOMAS_GeomResNet/
 ├── tomas/                                  # Core Python package
-│   ├── supershape.py                       # Gielis super-shape & Shapely density projection
-│   ├── homogenizer.py                      # Exact MKL PARDISO 150x150 Stokes homogenizer
-│   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman solver + PARDISO adjoint
+│   ├── supershape.py                       # Gielis super-shape + Square & 60° Hex periodic density projection
+│   ├── homogenizer.py                      # Exact MKL PARDISO 150x150 Stokes homogenizer (Square + 60° Hex)
+│   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman solver + diagonal & full SPD tensor adjoints
 │   ├── vae_model.py                        # Baseline 10D -> 2D VAE (Padhy et al. 2024)
 │   ├── enhanced_surrogate.py               # On-manifold calibrated 2D VAE (Calibrated2DVAE)
 │   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble (v1/v2)
+│   ├── hex_surrogate.py                    # HexGeometryLayer (210D), HexLocal & HexGlobal SPD Tensor Ensembles + D6 aug
 │   ├── optimizer.py                        # Latent-space multiscale topology optimization engine
-│   ├── geom_optimizer.py                   # Direct geometry optimizer (smooth_m2, smooth_low_m, full_6d)
-│   └── plotting.py                         # Vectorized PolyCollection multiscale visualization helpers
-├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 12)
-│   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes
+│   ├── geom_optimizer.py                   # Direct geometry optimizer (Square + 4 Hex lattice modes)
+│   └── plotting.py                         # Vectorized Square & Staggered Hexagonal Voronoi visualization helpers
+├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 16)
+│   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes (Square)
 │   ├── 02_train_vae_and_eval.py            # Train baseline 2D VAE & Table 1 audit
 │   ├── 03_exp_ideal_microstructure.py      # Sec 3.1 ideal microstructure search
 │   ├── 04_exp_bent_pipe.py                 # Sec 3.2 & 3.3 bent pipe benchmarks
@@ -75,8 +96,12 @@ TOMAS_GeomResNet/
 │   ├── 09_train_enhanced_surrogate.py      # On-manifold calibration of 2D VAE
 │   ├── 10_rerun_benchmarks_enhanced.py     # Enhanced 2D VAE benchmark re-audits
 │   ├── 11_geom_resnet_opt_benchmarks.py    # Zero-bottleneck Geom-ResNet v1 benchmarks
-│   └── 12_active_learning_and_smooth_low_m.py # Active learning (v2-AL) & 3-head smooth_low_m suite
-├── data/                                   # Compact homogenized datasets (*.npz, ~1.3 MB total)
+│   ├── 12_active_learning_and_smooth_low_m.py # Active learning (v2-AL) & 3-head smooth_low_m suite
+│   ├── 13_hex_homogenization_verify_and_physics.py # 60° Hex homogenizer verification & unit-cell physics atlas
+│   ├── 14_train_hex_surrogates.py          # Train & AL-refine Hex-Local & Hex-Global (D6 12x SPD) ensembles
+│   ├── 15_hex_multiscale_benchmarks.py     # Full Square vs 4 Hex multiscale benchmark & 150x150 audit suite
+│   └── 16_hex_fullscale_explicit_stokes.py # Ground-truth 300x300 explicit staggered hexagonal Stokes verification
+├── data/                                   # Compact homogenized datasets (*.npz)
 ├── results/                                # Complete JSON audit & benchmark records
 ├── figures/                                # Publication figures
 └── requirements.txt
