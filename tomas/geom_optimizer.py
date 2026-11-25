@@ -144,6 +144,7 @@ class DirectOptConfig:
     re_init_j0_epoch: Optional[int] = 20
     print_every: int = 100
     init_state_dict: Optional[dict] = None
+    cell_scale_eps: Optional[float] = None  # None -> use solver.cell_scale_eps (default 1.0); e.g. elem_dx for physical scaling
 
 
 def evaluate_direct_shape_net_at_points(
@@ -334,12 +335,13 @@ def run_direct_geom_optimization(
             fluid_vf = 1.0 - solid_vf
             elem_perim = mesh.elem_dx * cfg.perim_scale * perim_mult * norm_perim
 
+            eps_c = solver.cell_scale_eps if cfg.cell_scale_eps is None else float(cfg.cell_scale_eps)
             if is_global_tensor:
                 C01 = perm_scale * C01_raw
-                fluid_loss, S = solver.solve_and_objective_tensor(C00, C11, C01)
+                fluid_loss, S = solver.solve_and_objective_tensor(C00, C11, C01, cell_scale_eps=eps_c)
             else:
                 C01 = None
-                fluid_loss, S = solver.solve_and_objective(C00, C11, theta)
+                fluid_loss, S = solver.solve_and_objective(C00, C11, theta, cell_scale_eps=eps_c)
 
             if epoch == 0 or (cfg.re_init_j0_epoch is not None and epoch == cfg.re_init_j0_epoch):
                 J0 = fluid_loss.item()
@@ -378,6 +380,7 @@ def run_direct_geom_optimization(
             last_state = {
                 "epoch": epoch,
                 "lattice_mode": cfg.lattice_mode,
+                "cell_scale_eps": eps_c,
                 "shape_params_6": sp6_np.copy(),
                 "theta": th_np.copy(),
                 "C00": C00.detach().cpu().numpy().copy(),

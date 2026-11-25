@@ -69,6 +69,28 @@ This branch systematically evaluates the hydrodynamic and multiscale optimizatio
 
 ---
 
+## Physical $\varepsilon^2$ Scaling & Coupled Convective Heat Transfer (`feat/eps-scaling-thermal`)
+
+Branched from `feat/hexagonal-lattice`, this extension addresses two fundamental multiscale physics challenges:
+
+1. **Part A — Physical Two-Scale $\varepsilon^2$ Brinkman Scaling (`scripts/17_eps_scaling_verification_and_opt.py`)**
+   - Restores exact physical micro-cell scaling $\mathbf{K}_{\text{phys}} = \varepsilon^2 \mathbf{C}_{\text{unit}}$ ($\mathbf{P}_{\text{phys}} = \frac{\mu}{\varepsilon^2}\mathbf{C}_{\text{unit}}^{-1}$) inside `FastFluidSolver` (default `cell_scale_eps=1.0` preserves 12-digit backward compatibility).
+   - Verified across $\varepsilon = 2/N$ ($N \in \{6, 10, 15, 20\}$) against explicit fine-mesh Stokes (`0.23% – 2.01%` error on Square circles, `0.68% – 1.17%` on $30^\circ$ inclined blades with global SPD tensor vs `43% – 46%` for local-frame approximation).
+   - Re-optimizing Diffuser ($\Gamma=60, 80$) at physical $\varepsilon=2/15$ slashes real $300\times 300$ explicit viscous dissipation by **`47% – 87%`** and collapses the multiscale energy gap to **`1.4% – 2.5%`** for `Hex Eq-Pitch` (`J_fs = 135.1` vs `J_hom_print = 136.9`, velocity $L_2 = 8.0\%$ at $\Gamma=80$).
+
+2. **Part B — Differentiable 2-Layer Coupled Convective Heat Transfer (`tomas/thermal_solver.py`, `scripts/18`, `scripts/19`)**
+   - Replaces TOMAS's artificial surface-area proxy ($\Gamma \ge \Gamma^*$) with a **two-way coupled 2-layer micro-pin-fin cold-plate PDE** (heated baseplate $T_s$ + SUPG-stabilized advective coolant $T_f$ on Q2 velocity nodes, exact MKL PARDISO transpose adjoint verified to `3.65e-9 ~ 2.33e-7`, `29.5 ms` per coupled fwd+bwd pass).
+   - Series-parallel pin-fin conductance $h_{\text{eff}}(v_s, a_s) = G_f(1-v_s) + \frac{(G_s v_s)(h_{\text{lat}} a_s)}{G_s v_s + h_{\text{lat}} a_s}$ calibrated with **one single scalar** ($h_{\text{lat}} = 17.31$, **`2.10%` RMSE**) against first-principles $300\times 300$ explicit 2-layer CHT (`181,202` DOFs, zero empirical Nusselt correlation).
+   - **Ground-Truth $300\times 300$ Explicit CHT Pareto Discovery**:
+     - **Low-to-moderate pumping power ($J_{\text{fs}} \in [15, 500]$)**: Staggered Hexagonal dominates Square — `Hex-Global Eq-Pitch` cuts mean chip temp by `-15.2%` (`0.0949` vs `0.1119`) at matched $J_{\text{fs}} \approx 175$, while `Hex-Local Eq-Pitch` & `Hex-Global Eq-Area` cut pumping power by **`-50% to -55%`** at matched cooling ($\bar{T}_s \approx 0.110$).
+     - **Ultra-high cooling ($J_{\text{fs}} > 1300$)**: Inline Square parallel micro-channels edge out staggered arrays (`Nu_fs = 33.75 → 38.64` vs `30.09 → 36.58`), achieving up to **3.5× Nusselt enhancement** over the empty diffuser (`Nu = 11.00`).
+
+![Physical eps2 Verification](figures/fig_eps_asymptotic_convergence.png)
+![Explicit CHT Pareto](figures/fig_thermal_explicit_cht_pareto.png)
+![Explicit CHT Fields](figures/fig_thermal_explicit_cht_fields.png)
+
+---
+
 ## Repository Structure
 
 ```text
@@ -76,7 +98,8 @@ TOMAS_GeomResNet/
 ├── tomas/                                  # Core Python package
 │   ├── supershape.py                       # Gielis super-shape + Square & 60° Hex periodic density projection
 │   ├── homogenizer.py                      # Exact MKL PARDISO 150x150 Stokes homogenizer (Square + 60° Hex)
-│   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman solver + diagonal & full SPD tensor adjoints
+│   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman solver + ε² scaling + full SPD tensor adjoints
+│   ├── thermal_solver.py                   # Differentiable 2-layer SUPG thermal solver + PARDISO adjoint + 300x300 CHT
 │   ├── vae_model.py                        # Baseline 10D -> 2D VAE (Padhy et al. 2024)
 │   ├── enhanced_surrogate.py               # On-manifold calibrated 2D VAE (Calibrated2DVAE)
 │   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble (v1/v2)
@@ -100,7 +123,10 @@ TOMAS_GeomResNet/
 │   ├── 13_hex_homogenization_verify_and_physics.py # 60° Hex homogenizer verification & unit-cell physics atlas
 │   ├── 14_train_hex_surrogates.py          # Train & AL-refine Hex-Local & Hex-Global (D6 12x SPD) ensembles
 │   ├── 15_hex_multiscale_benchmarks.py     # Full Square vs 4 Hex multiscale benchmark & 150x150 audit suite
-│   └── 16_hex_fullscale_explicit_stokes.py # Ground-truth 300x300 explicit staggered hexagonal Stokes verification
+│   ├── 16_hex_fullscale_explicit_stokes.py # Ground-truth 300x300 explicit staggered hexagonal Stokes verification
+│   ├── 17_eps_scaling_verification_and_opt.py # Physical ε² asymptotic verification & ε=2/15 re-optimization
+│   ├── 18_thermal_fluid_coupled_opt.py     # 2-layer thermal calibration & coupled thermal-fluid Pareto optimization
+│   └── 19_thermal_fullscale_cht_verify.py  # Ground-truth 300x300 explicit Stokes + 2-layer CHT Pareto verification
 ├── data/                                   # Compact homogenized datasets (*.npz)
 ├── results/                                # Complete JSON audit & benchmark records
 ├── figures/                                # Publication figures

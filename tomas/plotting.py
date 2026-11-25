@@ -117,29 +117,46 @@ def generate_hex_lattice_centers(
     ly_dom: float,
     pitch: float,
     margin_frac: float = 0.25,
+    centered: bool = False,
 ) -> np.ndarray:
     """Generate staggered equilateral hexagonal lattice cell centers inside [0, lx_dom] x [0, ly_dom].
 
     Row spacing dy_row = (sqrt(3)/2) * pitch; odd rows shift horizontally by +0.5 * pitch.
+    When centered=True, rows and columns are centered symmetrically about (lx_dom/2, ly_dom/2)
+    so mirror-symmetric domains (e.g. Diffuser) preserve exact y-symmetry and area density.
     Returns centers of shape (M, 2).
     """
     dy_row = 0.5 * np.sqrt(3.0) * pitch
     margin_x = margin_frac * pitch
     margin_y = margin_frac * dy_row
     centers = []
-    # Start near y = dy_row / 2 and cover full domain height
-    n_rows = int(np.ceil(ly_dom / dy_row)) + 1
-    for r in range(n_rows):
-        yc = (r + 0.5) * dy_row
-        if yc < margin_y or yc > ly_dom - margin_y:
-            continue
-        x_shift = 0.5 * pitch if (r % 2 == 1) else 0.0
-        n_cols = int(np.ceil(lx_dom / pitch)) + 2
-        for c in range(-1, n_cols):
-            xc = (c + 0.5) * pitch + x_shift
-            if xc < margin_x or xc > lx_dom - margin_x:
+    if centered:
+        # Place rows symmetrically about y = 0.5 * ly_dom (middle row r=0 at y = 0.5*ly_dom)
+        max_r = int(np.ceil(0.5 * ly_dom / dy_row)) + 1
+        max_c = int(np.ceil(0.5 * lx_dom / pitch)) + 2
+        for r in range(-max_r, max_r + 1):
+            yc = 0.5 * ly_dom + r * dy_row
+            if yc < margin_y or yc > ly_dom - margin_y:
                 continue
-            centers.append((xc, yc))
+            x_shift = 0.5 * pitch if (abs(r) % 2 == 1) else 0.0
+            for c in range(-max_c, max_c + 1):
+                xc = 0.5 * lx_dom + c * pitch + x_shift
+                if xc < margin_x or xc > lx_dom - margin_x:
+                    continue
+                centers.append((xc, yc))
+    else:
+        n_rows = int(np.ceil(ly_dom / dy_row)) + 1
+        for r in range(n_rows):
+            yc = (r + 0.5) * dy_row
+            if yc < margin_y or yc > ly_dom - margin_y:
+                continue
+            x_shift = 0.5 * pitch if (r % 2 == 1) else 0.0
+            n_cols = int(np.ceil(lx_dom / pitch)) + 2
+            for c in range(-1, n_cols):
+                xc = (c + 0.5) * pitch + x_shift
+                if xc < margin_x or xc > lx_dom - margin_x:
+                    continue
+                centers.append((xc, yc))
     return np.array(centers, dtype=np.float64)
 
 

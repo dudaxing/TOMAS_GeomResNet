@@ -55,6 +55,7 @@ def solve_explicit_diffuser_stokes_from_polygons(
     ly: float = 2.0,
     char_vel: float = 1.0,
     zeta_solid: float = 1e7,
+    clear_io_cols: bool = False,
 ) -> dict:
     """Solve true full-scale 2D stabilized Q1-Q1 Stokes flow around arbitrary explicit physical polygons in [0,lx]x[0,ly]."""
     t0 = time.time()
@@ -78,6 +79,12 @@ def solve_explicit_diffuser_stokes_from_polygons(
         X_sub, Y_sub = np.meshgrid(xc_1d[ix0:ix1], yc_1d[iy0:iy1])
         inside = shapely.contains_xy(poly, X_sub.ravel(), Y_sub.ravel()).reshape(X_sub.shape)
         global_fluid[iy0:iy1, ix0:ix1][inside] = 0
+
+    if clear_io_cols:
+        # Keep 1-pixel inlet (x=0) and outlet (x=lx) port columns fluid to prevent artificial
+        # Brinkman-Dirichlet penalty spikes when clipped boundary pillars touch port nodes.
+        global_fluid[:, 0] = 1
+        global_fluid[:, -1] = 1
 
     ke, ke_brink, be, pe, _ = _element_mat_vec(dx / 2.0, dy / 2.0, 90.0)
     nn = (nx + 1) * (ny + 1)
