@@ -22,7 +22,7 @@ Also provides `solve_explicit_2layer_cht` for ground-truth 300x300 explicit conj
 transfer verification on arbitrary inline Cartesian or staggered hexagonal pin-fin geometries.
 """
 
-from typing import Tuple, Optional, Dict
+from typing import Tuple, Optional, Dict, Union, Callable
 import time
 import numpy as np
 import scipy.sparse as sp
@@ -30,6 +30,25 @@ import torch
 from pypardiso import PyPardisoSolver
 
 from .fluid_solver import Q2Q1Mesh, FluidProblem
+
+
+def make_multihotspot_flux(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Realistic asymmetric 3-core multi-hotspot chip heat flux q(x, y) on [0, 2] x [0, 2].
+
+    - Background logic power: q_bg = 0.25 everywhere
+    - H1 (Upper-Upstream Off-Axis Core):     (0.65, 1.58), sigma=0.14, peak=+4.5
+    - H2 (Lower-Downstream High-Power GPU):  (1.42, 0.42), sigma=0.15, peak=+5.5  (hardest dead-zone hotspot!)
+    - H3 (Upper-Downstream Core):            (1.35, 1.38), sigma=0.13, peak=+4.0
+    """
+    q = np.full_like(x, 0.25, dtype=np.float64)
+    hotspots = [
+        (0.65, 1.58, 0.14, 4.5),
+        (1.42, 0.42, 0.15, 5.5),
+        (1.35, 1.38, 0.13, 4.0),
+    ]
+    for cx, cy, sig, amp in hotspots:
+        q = q + amp * np.exp(-0.5 * (((x - cx) ** 2 + (y - cy) ** 2) / (sig * sig)))
+    return q
 
 
 def _q1_gauss_basis(hx: float, hy: float):
@@ -142,14 +161,14 @@ class FastThermalSolver:
         problem: FluidProblem,
         peclet: float = 40.0,
         k_base_tb: float = 5.0,
-        q_base: float = 1.0,
+        q_base: Union[float, Callable[[np.ndarray, np.ndarray], np.ndarray]] = 1.0,
         fixture_const: float = 1e12,
     ):
         self.mesh = mesh
         self.problem = problem
         self.peclet = float(peclet)
         self.k_base_tb = float(k_base_tb)
-        self.q_base = float(q_base)
+        self.q_base = q_base
         self.fixture_const = float(fixture_const)
 
         self.nx_t = 2 * mesh.nelx
@@ -190,7 +209,21 @@ class FastThermalSolver:
         # Constant elemental Laplacian K_lap and mass matrix M_e
         self.K_lap_np = np.einsum("g,ga,gb->ab", w, dNdx, dNdx) + np.einsum("g,ga,gb->ab", w, dNdy, dNdy)
         self.M_e_np = np.einsum("g,ga,gb->ab", w, N, N)
-        self.f_e_np = np.einsum("g,ga->a", w, N) * self.q_base
+
+        # Evaluate spatially uniform or spatially varying q(x, y) at exact 2x2 Gauss points
+        if callable(q_base):
+            xe_nodes = mesh.node_xy[edof, 0]  # (n_sub, 4)
+            ye_nodes = mesh.node_xy[edof, 1]
+            xg = xe_nodes @ N.T  # (n_sub, 4)
+            yg = ye_nodes @ N.T
+            qg = np.asarray(q_base(xg, yg), dtype=np.float64)
+            f_all_e = np.einsum("g,ga,eg->ea", w, N, qg)  # (n_sub, 4)
+            self.total_heat_input = float(np.sum(qg * w[None, :]))
+        else:
+            q_val = float(q_base)
+            f_all_e = np.tile(np.einsum("g,ga->a", w, N) * q_val, (self.n_sub, 1))
+            self.total_heat_input = float(q_val * mesh.length_x * mesh.length_y)
+        self.mean_q_flux = self.total_heat_input / (mesh.length_x * mesh.length_y)
 
         # Torch buffers (float64)
         self.edof_t = torch.from_numpy(edof).long()
@@ -204,10 +237,10 @@ class FastThermalSolver:
         self.K_lap_t = torch.from_numpy(self.K_lap_np).double()
         self.M_e_t = torch.from_numpy(self.M_e_np).double()
 
-        # Global RHS vector (uniform heat flux q_base on Layer 1 baseplate, 0 on Layer 2 fluid)
+        # Global RHS vector (heat flux q(x, y) on Layer 1 baseplate, 0 on Layer 2 fluid)
         rhs = np.zeros(self.n_dofs, dtype=np.float64)
         for a in range(4):
-            np.add.at(rhs, edof[:, a], self.f_e_np[a])
+            np.add.at(rhs, edof[:, a], f_all_e[:, a])
         # Inlet Dirichlet nodes on Layer 2 (T_f = 0)
         inlet_mask = _build_inlet_node_mask(mesh.node_xy, mesh.length_x, mesh.length_y, problem)
         self.inlet_nodes = np.where(inlet_mask)[0]
@@ -311,15 +344,25 @@ class FastThermalSolver:
         S_fluid: torch.Tensor,
         h_eff_macro: torch.Tensor,
         k_eff_macro: torch.Tensor,
+        p_norm: Optional[float] = None,
+        p_norm_weight: float = 0.70,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Solve coupled 2-layer thermal PDE and return (mean_T_base, T_s_nodes, T_f_nodes).
+        """Solve coupled 2-layer thermal PDE and return (thermal_obj, T_s_nodes, T_f_nodes).
 
-        Fully differentiable w.r.t. S_fluid (and therefore through FastFluidSolver!), h_eff_macro, k_eff_macro.
+        - When p_norm is None (default): returns exact area-weighted mean baseplate temperature mean(T_s).
+        - When p_norm is set (e.g., p=12.0): returns smooth hot-spot composite objective
+              J_T = p_norm_weight * (int T_s^p dOmega / |Omega|)^(1/p) + (1 - p_norm_weight) * mean(T_s).
+        Fully differentiable w.r.t. S_fluid (through FastFluidSolver / FastNSFluidSolver!), h_eff_macro, k_eff_macro.
         """
         T_all = _CoupledThermalSolveFn.apply(S_fluid, h_eff_macro, k_eff_macro, self)
         T_s = T_all[: self.n_nodes]
         T_f = T_all[self.n_nodes :]
         mean_T_s = torch.sum(self.area_weights_norm_t * T_s)
+        if p_norm is not None:
+            p = float(p_norm)
+            t_pos = torch.clamp(T_s, min=1e-12)
+            t_pnorm = torch.pow(torch.sum(self.area_weights_norm_t * torch.pow(t_pos, p)), 1.0 / p)
+            return float(p_norm_weight) * t_pnorm + (1.0 - float(p_norm_weight)) * mean_T_s, T_s, T_f
         return mean_T_s, T_s, T_f
 
     def reshape_nodal_fields(self, T_s: torch.Tensor, T_f: torch.Tensor) -> Tuple[np.ndarray, np.ndarray]:
@@ -353,7 +396,7 @@ def solve_explicit_2layer_cht(
     k_f: float = 1.0,
     k_s: float = 25.0,
     h_pin: float = 0.25,
-    q_base: float = 1.0,
+    q_base: Union[float, Callable[[np.ndarray, np.ndarray], np.ndarray]] = 1.0,
     problem: FluidProblem = FluidProblem.DIFFUSER,
 ) -> Dict:
     """Ground-truth 300x300 Explicit 2-Layer Conjugate Heat Transfer (CHT) solver on resolved pin geometry.
@@ -389,13 +432,12 @@ def solve_explicit_2layer_cht(
     N, dNdx, dNdy, w = _q1_gauss_basis(hx, hy)
     K_lap = np.einsum("g,ga,gb->ab", w, dNdx, dNdx) + np.einsum("g,ga,gb->ab", w, dNdy, dNdy)
     M_e = np.einsum("g,ga,gb->ab", w, N, N)
-    f_e = np.einsum("g,ga->a", w, N) * q_base
 
     fluid_flat = fluid_mask.reshape(-1, order="F").astype(np.float64)  # 1=fluid, 0=solid
     k_ch = np.where(fluid_flat > 0.5, k_f, k_s)
     G_vert = np.where(fluid_flat > 0.5, 2.0 * k_f / h_pin, 2.0 * k_s / h_pin)
 
-    # Elemental velocity from resolved Stokes nodal solution (ny+1, nx+1)
+    # Elemental velocity from resolved Stokes/NS nodal solution (ny+1, nx+1)
     ux_flat = ux.reshape(-1, order="F")
     uy_flat = uy.reshape(-1, order="F")
     u_e = ux_flat[edof] * fluid_flat[:, None]  # zero advection inside solid pins
@@ -427,7 +469,9 @@ def solve_explicit_2layer_cht(
     xs = np.linspace(0.0, lx, nx + 1)
     ys = np.linspace(0.0, ly, ny + 1)
     X_n, Y_n = np.meshgrid(xs, ys)
-    xy_flat = np.column_stack([X_n.reshape(-1, order="F"), Y_n.reshape(-1, order="F")])
+    x_node_flat = X_n.reshape(-1, order="F")
+    y_node_flat = Y_n.reshape(-1, order="F")
+    xy_flat = np.column_stack([x_node_flat, y_node_flat])
     inlet_nodes = np.where(_build_inlet_node_mask(xy_flat, lx, ly, problem))[0]
     fixed_dofs = nn + inlet_nodes
     pen = 1e12
@@ -441,8 +485,22 @@ def solve_explicit_2layer_cht(
     A = sp.coo_matrix((vals, (rows, cols)), shape=(ndof, ndof)).tocsr()
 
     rhs = np.zeros(ndof, dtype=np.float64)
-    for a in range(4):
-        np.add.at(rhs, edof[:, a], f_e[a])
+    if callable(q_base):
+        xe_n = x_node_flat[edof]
+        ye_n = y_node_flat[edof]
+        xg = xe_n @ N.T
+        yg = ye_n @ N.T
+        qg = np.asarray(q_base(xg, yg), dtype=np.float64)
+        f_all_e = np.einsum("g,ga,eg->ea", w, N, qg)
+        mean_q = float(np.sum(qg * w[None, :]) / (lx * ly))
+        for a in range(4):
+            np.add.at(rhs, edof[:, a], f_all_e[:, a])
+    else:
+        q_val = float(q_base)
+        mean_q = q_val
+        f_e = np.einsum("g,ga->a", w, N) * q_val
+        for a in range(4):
+            np.add.at(rhs, edof[:, a], f_e[a])
     rhs[fixed_dofs] = 0.0
     rhs = np.ascontiguousarray(rhs, dtype=np.float64)
 
@@ -453,20 +511,23 @@ def solve_explicit_2layer_cht(
     T_s = sol[:nn].reshape((ny + 1, nx + 1), order="F")
     T_c = sol[nn:].reshape((ny + 1, nx + 1), order="F")
 
-    # Exact area-weighted mean temperatures via element center average
+    # Exact area-weighted mean & p-norm temperatures via element center average
     Ts_elem = 0.25 * (T_s[:-1, :-1] + T_s[:-1, 1:] + T_s[1:, :-1] + T_s[1:, 1:])
     Tc_elem = 0.25 * (T_c[:-1, :-1] + T_c[:-1, 1:] + T_c[1:, :-1] + T_c[1:, 1:])
     mean_Ts = float(np.mean(Ts_elem))
+    p12_Ts = float(np.mean(np.maximum(Ts_elem, 1e-12) ** 12.0) ** (1.0 / 12.0))
     max_Ts = float(np.max(T_s))
     mean_Tc = float(np.mean(Tc_elem))
-    nu_eff = float(q_base * lx / max(k_f * mean_Ts, 1e-12))
+    nu_eff = float(mean_q * lx / max(k_f * mean_Ts, 1e-12))
 
     return {
         "T_s": T_s,
         "T_c": T_c,
         "mean_T_s": mean_Ts,
+        "p12_T_s": p12_Ts,
         "max_T_s": max_Ts,
         "mean_T_c": mean_Tc,
+        "mean_q": mean_q,
         "Nu_eff": nu_eff,
         "solve_sec": float(time.time() - t0),
     }

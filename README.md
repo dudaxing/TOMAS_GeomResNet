@@ -91,6 +91,28 @@ Branched from `feat/hexagonal-lattice`, this extension addresses two fundamental
 
 ---
 
+## High-Re Navier-Stokes Inertia & Asymmetric 3-Hotspot Chip Cooling (`feat/navier-stokes-hotspot`)
+
+Branched from `feat/eps-scaling-thermal`, this extension upgrades both hydrodynamics and chip-level thermal targeting to high-Reynolds-number inertial flow and non-uniform multi-core hot-spot suppression:
+
+1. **Nonlinear Navier-Stokes–Brinkman–Forchheimer Solver & Exact Adjoint (`tomas/ns_fluid_solver.py`)**
+   - Full steady laminar inertial Q2-Q1 Taylor-Hood solver (`FastNSFluidSolver`) combining macro convective inertia $\rho(\mathbf{u}\cdot\nabla)\mathbf{u}$ (exact $3\times 3$ Gauss-Legendre Q2 quadrature) + smooth pore-scale Ward-Forchheimer drag $\rho \beta_F |\mathbf{u}|_\delta \mathbf{u}$ + $\varepsilon^2$-calibrated Brinkman tensor $\mathbf{P}_{\text{phys}}$.
+   - Exact-Jacobian damped Newton-Raphson with warm-start & Reynolds continuation + exact nonlinear transpose adjoint $\mathbf{J}_T(\mathbf{S}^*)^T \boldsymbol{\lambda} = \partial L / \partial \mathbf{S}$ (`51 ms` per Re=300 coupled fwd+bwd pass; all 6 FD gradients `C00, C11, C01, vs, h_eff, k_eff` verified to `1.54e-8 – 1.68e-7`).
+   - Ground-truth $300\times 300$ explicit stabilized Q1-Q1 Navier-Stokes Newton solver (`solve_explicit_diffuser_ns_from_polygons`) calibrated across $\mathrm{Re} \in \{0, 50, 150, 300\}$ (`c_F = 0.0278`, halving inertial multiplier RMSE from `4.73%` to `2.24%`).
+2. **Asymmetric 3-Hotspot Multi-Core Die & Smooth $p$-Norm ($p=12$) Thermal Objective (`tomas/thermal_solver.py`, `scripts/20..22`)**
+   - Models an asymmetric 3-core processor die ($q_{\text{bg}}=0.25$ + H1 `(0.65, 1.58)`, H2 `(1.42, 0.42)` dead-zone GPU core, H3 `(1.35, 1.38)`) with `sym_x_axis=False` so microstructures freely form asymmetric turning-vane louvers and bypass plenums.
+   - Single-scalar calibrated thermal conductance ($h_{\text{lat}} = 41.43$ at $\mathrm{Pe}=80$) achieves **`1.35%` RMSE** across $\mathrm{Re} = 0..300$, and **`0.2% – 6.8%`** $T_{s,p12}$ agreement against $300\times 300$ explicit NS+CHT in the active cooling regime (`w_T ∈ {0.70, 0.85}`).
+   - **Ground-Truth $300\times 300$ Explicit NS+CHT Pareto Discovery ($\mathrm{Re}=150, \mathrm{Pe}=80$)**:
+     - Asymmetric pin-fin grading slashes peak hot-spot temperature by **`-70.8%`** (`0.1446 → 0.0422` for `Hex-Global Eq-Pitch` at `w_T=0.85`).
+     - At `w_T=0.70`, both **`Hex-Global Eq-Pitch`** (`J_fs=1142, T_max=0.0531`, **`-15.8%` pumping power**) and **`Hex-Global Eq-Area`** (`J_fs=1279, T_max=0.0522`, **`-5.7%` power & `-3.7%` peak temp**) strictly dominate inline `Square` (`J_fs=1356, T_max=0.0542`) on real explicit Navier-Stokes + CHT physics!
+
+![NS Forchheimer Calibration](figures/fig_ns_forchheimer_re_sweep.png)
+![NS Multi-Hotspot Pareto](figures/fig_ns_multihotspot_pareto.png)
+![Explicit 300x300 NS+CHT Verification](figures/fig_ns_explicit_pareto_and_cross_eval.png)
+![Explicit 300x300 NS+CHT Physical Fields](figures/fig_ns_hotspot_explicit_fields.png)
+
+---
+
 ## Repository Structure
 
 ```text
@@ -99,7 +121,8 @@ TOMAS_GeomResNet/
 │   ├── supershape.py                       # Gielis super-shape + Square & 60° Hex periodic density projection
 │   ├── homogenizer.py                      # Exact MKL PARDISO 150x150 Stokes homogenizer (Square + 60° Hex)
 │   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman solver + ε² scaling + full SPD tensor adjoints
-│   ├── thermal_solver.py                   # Differentiable 2-layer SUPG thermal solver + PARDISO adjoint + 300x300 CHT
+│   ├── ns_fluid_solver.py                  # Nonlinear Q2-Q1 Navier-Stokes-Forchheimer solver + exact adjoint + 300x300 NS
+│   ├── thermal_solver.py                   # Differentiable 2-layer SUPG thermal solver (uniform & 3-hotspot p-norm) + 300x300 CHT
 │   ├── vae_model.py                        # Baseline 10D -> 2D VAE (Padhy et al. 2024)
 │   ├── enhanced_surrogate.py               # On-manifold calibrated 2D VAE (Calibrated2DVAE)
 │   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble (v1/v2)
@@ -107,7 +130,7 @@ TOMAS_GeomResNet/
 │   ├── optimizer.py                        # Latent-space multiscale topology optimization engine
 │   ├── geom_optimizer.py                   # Direct geometry optimizer (Square + 4 Hex lattice modes)
 │   └── plotting.py                         # Vectorized Square & Staggered Hexagonal Voronoi visualization helpers
-├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 16)
+├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 22)
 │   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes (Square)
 │   ├── 02_train_vae_and_eval.py            # Train baseline 2D VAE & Table 1 audit
 │   ├── 03_exp_ideal_microstructure.py      # Sec 3.1 ideal microstructure search
@@ -126,7 +149,10 @@ TOMAS_GeomResNet/
 │   ├── 16_hex_fullscale_explicit_stokes.py # Ground-truth 300x300 explicit staggered hexagonal Stokes verification
 │   ├── 17_eps_scaling_verification_and_opt.py # Physical ε² asymptotic verification & ε=2/15 re-optimization
 │   ├── 18_thermal_fluid_coupled_opt.py     # 2-layer thermal calibration & coupled thermal-fluid Pareto optimization
-│   └── 19_thermal_fullscale_cht_verify.py  # Ground-truth 300x300 explicit Stokes + 2-layer CHT Pareto verification
+│   ├── 19_thermal_fullscale_cht_verify.py  # Ground-truth 300x300 explicit Stokes + 2-layer CHT Pareto verification
+│   ├── 20_ns_forchheimer_calibration_and_re_sweep.py # 300x300 explicit NS Re=0..300 sweep & Ward-Forchheimer/3-HS calibration
+│   ├── 21_ns_multihotspot_coupled_opt.py   # Asymmetric 3-hotspot Re=0..300 sweep & 5-lattice Re=150 Pareto optimization
+│   └── 22_ns_hotspot_fullscale_verify.py   # Ground-truth 300x300 explicit NS + 2-layer 3-hotspot CHT verification
 ├── data/                                   # Compact homogenized datasets (*.npz)
 ├── results/                                # Complete JSON audit & benchmark records
 ├── figures/                                # Publication figures
