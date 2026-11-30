@@ -421,6 +421,8 @@ def train_hex_local_ensemble(
             seed = (600 if warm_start is not None else 200) + 41 * m_idx
             torch.manual_seed(seed); np.random.seed(seed)
             sub = ens.models[m_idx]
+            for p in sub.parameters():
+                p.requires_grad_(True)
             sub.float(); sub.train()
             opt = torch.optim.AdamW(sub.parameters(), lr=lr, weight_decay=1e-4)
             sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.005)
@@ -522,6 +524,8 @@ def train_hex_global_ensemble(
             seed = (800 if warm_start is not None else 300) + 43 * m_idx
             torch.manual_seed(seed); np.random.seed(seed)
             sub = ens.models[m_idx]
+            for p in sub.parameters():
+                p.requires_grad_(True)
             sub.float(); sub.train()
             opt = torch.optim.AdamW(sub.parameters(), lr=lr, weight_decay=1e-4)
             sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.005)

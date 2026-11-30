@@ -49,6 +49,26 @@ Full Python/MKL-PARDISO reproduction of **TOMAS** (*Padhy et al., 2024, Structur
 
 ---
 
+## Unified 4-Stage Flagship Multiscale Thermal-Fluid Engine (`feat/flagship-thermal-fluid-engine`)
+
+Fuses **both lineages** (`main` + `hexagonal-lattice` + `eps-scaling-thermal` + `navier-stokes-hotspot` **and** `mi-vae-turbo-bo` A+B+C+D) into a single modular API ([tomas/flagship_engine.py](tomas/flagship_engine.py)) plus a reusable-PARDISO explicit Navier-Stokes + 2-Layer 3-Hotspot CHT solver (`FastExplicitThermalNSCHTSolver`, verified to **`9.69e-16` / `3.41e-14`** against full reference solvers, `3.5×` faster) and a **compact 6D thermo-fluid active perturbation subspace**:
+
+1. **Stage-0 (Cross-Topology Unit-Cell Discovery)**: `MI-SDF-VAE` + `TuRBO-1 (ARD-RBF)` discovers a multi-connected triple-slotted curved hydrofoil ($\Gamma=1.379 \ge 1.35$, $v_s=0.164 \le 0.30$, $\mathrm{tr}(C)=0.0218$) in `18.3s` where **`0 / 600`** smooth super-shapes are feasible.
+2. **Stage-1 → Stage-1.5 (Online TR-Adjoint + Differentiable Printability Protection)**:
+   - **Isothermal Bifurcated ($\Gamma=70$, $256\times 256$)**: slashes tensor Frob P90 error **`-55%`** (`2.68% -> 1.20%`) and lifts printability **`+23.0pp`** (`64.5% -> 87.5%`, `224/256`, $\Gamma=70.04$).
+   - **High-$Re$ ($Re=150$, $Pe=80$) 3-Hotspot `Square Inline` ($300\times 300$)**: lifts printability **`+38.2pp`** (`59.6% -> 97.8%`, `220/225`) and cools peak hotspot `-11.3%` (`0.0583 -> 0.0517`).
+   - **High-$Re$ ($Re=150$, $Pe=80$) 3-Hotspot `Hex-Global Eq-Pitch` ($300\times 300$)**: slashes 60° Hex tensor Frob P90 error **`-69%`** (`5.88% -> 1.82%`), lifts printability **`+38.5pp`** (`45.3% -> 83.8%`), and cools peak hotspot `-17.6%` (`0.0646 -> 0.0532`).
+3. **Stage-2 (Compact 6D Explicit NS-CHT `Hybrid TuRBO-1` — Strict Down-and-Left Triple-Pareto Dominance)**:
+   - On `Re=150` `Hex-Global Eq-Pitch` (`240×240` explicit NS-CHT ablation, 52 evals): **`Hybrid TuRBO-1` (`obj=0.9671`)** decisively beats `Global-BO` (`0.9781`) and `Sobol` (`1.0081`, `0.0%`).
+   - **Independent $300\times 300$ Ground-Truth Cross-Verification**:
+     - **`Hex-Global Eq-Pitch`**: cuts real explicit pumping power **`-9.7%`** vs Stage-1.5 (`2107.9 -> 1903.0`), cools peak hotspot even further (`0.0532 -> 0.0527`, **`-18.4%`** vs Stage-1; `max|u|: 4.26 -> 3.23`), and maintains `83.8%` printability (`-24.1%` lower pumping power than `Square S2`!).
+     - **`Square Inline`**: simultaneously cuts pumping power (`2541.6 -> 2505.7`, `-1.4%`), cools peak hotspot (`0.0517 -> 0.0516`, `-11.5%` vs Stage-1), and raises printability (`97.8% -> 98.7%`, `222/225`).
+
+![Flagship 4-Stage Quantitative Progression](figures/fig_flagship_4stage_progression.png)
+![Flagship Explicit Ground-Truth Physics Showcase](figures/fig_flagship_explicit_fields_showcase.png)
+
+---
+
 ## Branch `feat/mi-vae-turbo-bo`: Tian et al. (2024) 4-Module Hybrid Framework & Ablations
 
 Inspired by *Tian et al. (2024, MGE Advances, 2(4):e79 — "High-dimensional Bayesian optimization for metamaterial design")*, this lineage adds four modular, independently ablated upgrades atop `main`:
