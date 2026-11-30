@@ -460,12 +460,14 @@ class FastFluidSolver:
         char_vel: float = 1.0,
         viscosity: float = 1.0,
         fixture_const: float = 1e15,
+        cell_scale_eps: float = 1.0,
     ):
         self.mesh = mesh
         self.problem = problem
         self.char_vel = char_vel
         self.viscosity = viscosity
         self.fixture_const = fixture_const
+        self.cell_scale_eps = float(cell_scale_eps)
 
         dir_BC, fixed_dofs = build_boundary_conditions(mesh, problem, char_vel=char_vel)
         self.dir_BC = dir_BC
@@ -580,16 +582,22 @@ class FastFluidSolver:
         C_00: torch.Tensor,
         C_11: torch.Tensor,
         theta: torch.Tensor,
+        cell_scale_eps: Optional[float] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Solve Stokes-Brinkman FEA and return (dissipated_power, velocity_pressure_field).
 
-        Matches TOMAS-main/fluid_TO/fluid_fe.py exact formulation:
-            P_00 = 1 / C_00, P_11 = 1 / C_11
+        Physical two-scale Darcy-Brinkman scaling:
+            K_phys = eps^2 * C_unit  =>  P_phys = (mu / eps^2) * C_unit^{-1}
             rot_P = R(theta) diag(P_00, P_11) R(theta)^T
             J = 0.5 * sum_e u_e^T (A_mu + rot_P_00 A_x + rot_P_11 A_y + rot_P_01 A_xy) u_e
+
+        Setting cell_scale_eps = 1.0 (default) matches original TOMAS-main/fluid_TO/fluid_fe.py
+        bit-for-bit; setting cell_scale_eps = elem_dx restores true physical micro-cell scaling.
         """
-        P_00 = 1.0 / C_00
-        P_11 = 1.0 / C_11
+        eps_c = self.cell_scale_eps if cell_scale_eps is None else float(cell_scale_eps)
+        inv_scale = self.viscosity / (eps_c * eps_c)
+        P_00 = inv_scale / C_00
+        P_11 = inv_scale / C_11
         rot_P_00, rot_P_11, rot_P_01 = rotate_2d_diagonal_matrix(P_00, P_11, theta)
 
         S = _FastStokesSolveFn.apply(rot_P_00, rot_P_11, rot_P_01, self)
@@ -601,6 +609,39 @@ class FastFluidSolver:
         e_xy = torch.einsum("ei,ij,ej->e", u_e, self.AalphaXY_18_t, u_e)
 
         dissipated_power = 0.5 * torch.sum(e_mu + rot_P_00 * e_x + rot_P_11 * e_y + rot_P_01 * e_xy)
+        return dissipated_power, S
+
+    def solve_and_objective_tensor(
+        self,
+        C_00: torch.Tensor,
+        C_11: torch.Tensor,
+        C_01: torch.Tensor,
+        cell_scale_eps: Optional[float] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Solve Stokes-Brinkman FEA directly for a general 2x2 symmetric positive-definite
+        permeability tensor C = [[C_00, C_01], [C_01, C_11]] (e.g. globally fixed hexagonal lattice
+        with internal obstacle rotation).
+
+        Computes exact analytical inverse P_phys = (mu / eps^2) * C^{-1}:
+            det = C_00 * C_11 - C_01^2
+            P_00 = inv_scale * C_11 / det,  P_11 = inv_scale * C_00 / det,  P_01 = -inv_scale * C_01 / det
+        """
+        eps_c = self.cell_scale_eps if cell_scale_eps is None else float(cell_scale_eps)
+        inv_scale = self.viscosity / (eps_c * eps_c)
+        det = torch.clamp(C_00 * C_11 - C_01 * C_01, min=1e-18)
+        P_00 = inv_scale * C_11 / det
+        P_11 = inv_scale * C_00 / det
+        P_01 = -inv_scale * C_01 / det
+
+        S = _FastStokesSolveFn.apply(P_00, P_11, P_01, self)
+
+        u_e = S[self.edof_vel_t]  # (nel, 18)
+        e_mu = torch.einsum("ei,ij,ej->e", u_e, self.Amu_18_t, u_e)
+        e_x = torch.einsum("ei,ij,ej->e", u_e, self.AalphaX_18_t, u_e)
+        e_y = torch.einsum("ei,ij,ej->e", u_e, self.AalphaY_18_t, u_e)
+        e_xy = torch.einsum("ei,ij,ej->e", u_e, self.AalphaXY_18_t, u_e)
+
+        dissipated_power = 0.5 * torch.sum(e_mu + P_00 * e_x + P_11 * e_y + P_01 * e_xy)
         return dissipated_power, S
 
     def get_nodal_velocity_magnitude(self, S: torch.Tensor) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:

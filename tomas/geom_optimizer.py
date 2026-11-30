@@ -121,6 +121,7 @@ class DirectShapeNet(nn.Module):
 @dataclass
 class DirectOptConfig:
     mode: str = "smooth_m2"
+    lattice_mode: str = "square"  # 'square', 'hex_local_eq_area', 'hex_local_eq_pitch', 'hex_global_eq_area', 'hex_global_eq_pitch'
     num_epochs: int = 301
     lr: float = 4e-3
     alpha0: float = 1.0
@@ -143,7 +144,8 @@ class DirectOptConfig:
     re_init_j0_epoch: Optional[int] = 20
     print_every: int = 100
     init_state_dict: Optional[dict] = None
-    # Module C (Tian et al. 2024 Trust-Region & Epistemic Uncertainty Protection — 0.0 preserves exact main behavior!)
+    # Physical two-scale Brinkman scaling & Module C Trust-Region/Uncertainty Protection (all backward compatible!)
+    cell_scale_eps: Optional[float] = None  # None -> use solver.cell_scale_eps (default 1.0); e.g. elem_dx for physical scaling
     uncertainty_penalty_weight: float = 0.0
     lcb_kappa: float = 0.0
     min_solid_vf: Optional[float] = None
@@ -154,14 +156,64 @@ class DirectOptConfig:
     lock_hard_lobes_ce: float = 0.0
 
 
+def evaluate_direct_shape_net_at_points(
+    state_dict: dict,
+    mesh,
+    cfg: DirectOptConfig,
+    xy_points: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Evaluate a trained DirectShapeNet at arbitrary physical coordinates (e.g. staggered hex lattice centers).
+
+    Returns (shape_params_6 [M, 6], theta_rad [M,]).
+    """
+    xy_raw = torch.tensor(xy_points, dtype=torch.float64)
+    xy_ref, theta_signs = apply_reflection(
+        xy_raw,
+        sym_x_axis=cfg.sym_x_axis,
+        sym_y_axis=cfg.sym_y_axis,
+        mid_x=0.5 * mesh.length_x,
+        mid_y=0.5 * mesh.length_y,
+    )
+    fmap = FourierProjection(
+        mesh,
+        enabled=cfg.fourier_enabled,
+        num_terms=cfg.num_fourier_terms,
+        max_radius=cfg.max_radius,
+        min_radius=cfg.min_radius,
+    )
+    xy_feat = fmap.apply(xy_ref).detach()
+    net = DirectShapeNet(
+        input_dim=xy_feat.shape[1],
+        mode=cfg.mode,
+        num_layers=cfg.num_layers,
+        num_neurons=cfg.num_neurons,
+        seed=cfg.nn_seed,
+    )
+    net.load_state_dict(state_dict)
+    net.eval()
+    with torch.no_grad():
+        a, b, m, n1, n2, n3, theta_raw, _ = net(xy_feat)
+        theta = theta_raw * theta_signs
+        sp6 = torch.stack([a, b, m, n1, n2, n3], dim=1).cpu().numpy()
+        th = theta.cpu().numpy()
+    return sp6, th
+
+
 def run_direct_geom_optimization(
     solver: FastFluidSolver,
-    surrogate: GeomResNetEnsemble,
+    surrogate: nn.Module,
     cfg: DirectOptConfig,
 ) -> Dict:
-    """Run direct zero-bottleneck topology optimization using GeomResNetEnsemble or DKLCalibratedGeomSurrogate."""
+    """Run direct zero-bottleneck topology optimization using square/hexagonal Geom-ResNet or DKL-calibrated surrogates."""
     t0 = time.time()
     mesh = solver.mesh
+
+    is_global_tensor = cfg.lattice_mode.startswith("hex_global")
+    is_eq_pitch = cfg.lattice_mode.endswith("eq_pitch")
+    # Exact Stokes dimensional scaling between equal-area (A_hex=1) and scaled-cell equal-pitch (L_h=1, A_hex=sqrt(3)/2):
+    #   C_eq_pitch = (sqrt(3)/2) * C_eq_area,   Gamma_eq_pitch = sqrt(2/sqrt(3)) * Gamma_eq_area
+    perm_scale = float(np.sqrt(3.0) / 2.0) if is_eq_pitch else 1.0
+    perim_mult = float(np.sqrt(2.0 / np.sqrt(3.0))) if is_eq_pitch else 1.0
 
     for p in surrogate.parameters():
         p.requires_grad_(False)
@@ -232,6 +284,7 @@ def run_direct_geom_optimization(
             optimizer.zero_grad()
             a, b, m, n1, n2, n3, theta_raw, aux = net(xy_feat)
             theta = theta_raw * theta_signs
+            C01_raw = None
 
             if cfg.mode == "smooth_low_m":
                 # Exact vectorized evaluation of all 3 independent smooth lobe heads (m_eff in {2, 4, 6})
@@ -263,42 +316,87 @@ def run_direct_geom_optimization(
                 n13 = aux["n1_k"].T.reshape(-1)
                 n23 = aux["n2_k"].T.reshape(-1)
                 n33 = aux["n3_k"].T.reshape(-1)
-                C00_3, C11_3, vf_3, per_3, std_3 = surrogate(a3, b3, m3, n13, n23, n33, use_ste_round_m=False)
-                logC00_k = torch.log10(torch.clamp(C00_3, min=1e-12)).view(3, B).T
-                logC11_k = torch.log10(torch.clamp(C11_3, min=1e-12)).view(3, B).T
-                vf_k = vf_3.view(3, B).T
-                per_k = per_3.view(3, B).T
-                std0_k = std_3[:, 0].view(3, B).T
-                std1_k = std_3[:, 1].view(3, B).T
+                if is_global_tensor:
+                    th3 = theta.repeat(3)
+                    C00_3, C11_3, C01_3, vf_3, per_3, std_3 = surrogate(
+                        a3, b3, m3, n13, n23, n33, th3, use_ste_round_m=False
+                    )
+                    logC00_k = torch.log10(torch.clamp(C00_3, min=1e-12)).view(3, B).T
+                    logC11_k = torch.log10(torch.clamp(C11_3, min=1e-12)).view(3, B).T
+                    rho_k = (C01_3 / torch.sqrt(torch.clamp(C00_3 * C11_3, min=1e-24))).view(3, B).T
+                    vf_k = vf_3.view(3, B).T
+                    per_k = per_3.view(3, B).T
+                    std0_k = std_3[:, 0].view(3, B).T
+                    std1_k = std_3[:, 1].view(3, B).T
 
-                logC00_mix = torch.sum(w * logC00_k, dim=1)
-                logC11_mix = torch.sum(w * logC11_k, dim=1)
-                std0_mix = torch.sum(w * std0_k, dim=1)
-                std1_mix = torch.sum(w * std1_k, dim=1)
-                if cfg.lcb_kappa > 0.0:
-                    # Conservative Lower Confidence Bound (LCB) on permeability prevents OOD over-optimism!
-                    C00_raw = torch.pow(10.0, logC00_mix - cfg.lcb_kappa * std0_mix)
-                    C11_raw = torch.pow(10.0, logC11_mix - cfg.lcb_kappa * std1_mix)
+                    logC00_mix = torch.sum(w * logC00_k, dim=1)
+                    logC11_mix = torch.sum(w * logC11_k, dim=1)
+                    std0_mix = torch.sum(w * std0_k, dim=1)
+                    std1_mix = torch.sum(w * std1_k, dim=1)
+                    if cfg.lcb_kappa > 0.0:
+                        C00_raw = torch.pow(10.0, logC00_mix - cfg.lcb_kappa * std0_mix)
+                        C11_raw = torch.pow(10.0, logC11_mix - cfg.lcb_kappa * std1_mix)
+                    else:
+                        C00_raw = torch.pow(10.0, logC00_mix)
+                        C11_raw = torch.pow(10.0, logC11_mix)
+                    rho_mix = torch.sum(w * rho_k, dim=1)
+                    C01_raw = rho_mix * torch.sqrt(C00_raw * C11_raw)
                 else:
-                    C00_raw = torch.pow(10.0, logC00_mix)
-                    C11_raw = torch.pow(10.0, logC11_mix)
+                    C00_3, C11_3, vf_3, per_3, std_3 = surrogate(
+                        a3, b3, m3, n13, n23, n33, use_ste_round_m=False
+                    )
+                    logC00_k = torch.log10(torch.clamp(C00_3, min=1e-12)).view(3, B).T
+                    logC11_k = torch.log10(torch.clamp(C11_3, min=1e-12)).view(3, B).T
+                    vf_k = vf_3.view(3, B).T
+                    per_k = per_3.view(3, B).T
+                    std0_k = std_3[:, 0].view(3, B).T
+                    std1_k = std_3[:, 1].view(3, B).T
+
+                    logC00_mix = torch.sum(w * logC00_k, dim=1)
+                    logC11_mix = torch.sum(w * logC11_k, dim=1)
+                    std0_mix = torch.sum(w * std0_k, dim=1)
+                    std1_mix = torch.sum(w * std1_k, dim=1)
+                    if cfg.lcb_kappa > 0.0:
+                        C00_raw = torch.pow(10.0, logC00_mix - cfg.lcb_kappa * std0_mix)
+                        C11_raw = torch.pow(10.0, logC11_mix - cfg.lcb_kappa * std1_mix)
+                    else:
+                        C00_raw = torch.pow(10.0, logC00_mix)
+                        C11_raw = torch.pow(10.0, logC11_mix)
                 solid_vf = torch.sum(w * vf_k, dim=1)
                 norm_perim = torch.sum(w * per_k, dim=1)
                 logC_std = 0.5 * (std0_mix + std1_mix)
             else:
-                C00_raw, C11_raw, solid_vf, norm_perim, std_2 = surrogate(
-                    a, b, m, n1, n2, n3, use_ste_round_m=use_ste
-                )
-                if cfg.lcb_kappa > 0.0:
-                    C00_raw = C00_raw * torch.pow(10.0, -cfg.lcb_kappa * std_2[:, 0])
-                    C11_raw = C11_raw * torch.pow(10.0, -cfg.lcb_kappa * std_2[:, 1])
-                logC_std = std_2.mean(dim=1)
-            C00 = C00_raw + eps
-            C11 = C11_raw + eps
-            fluid_vf = 1.0 - solid_vf
-            elem_perim = mesh.elem_dx * cfg.perim_scale * norm_perim
+                if is_global_tensor:
+                    C00_raw, C11_raw, C01_raw, solid_vf, norm_perim, std_2 = surrogate(
+                        a, b, m, n1, n2, n3, theta, use_ste_round_m=use_ste
+                    )
+                    if cfg.lcb_kappa > 0.0:
+                        rho_raw = C01_raw / torch.sqrt(torch.clamp(C00_raw * C11_raw, min=1e-24))
+                        C00_raw = C00_raw * torch.pow(10.0, -cfg.lcb_kappa * std_2[:, 0])
+                        C11_raw = C11_raw * torch.pow(10.0, -cfg.lcb_kappa * std_2[:, 1])
+                        C01_raw = rho_raw * torch.sqrt(C00_raw * C11_raw)
+                    logC_std = std_2[:, :2].mean(dim=1)
+                else:
+                    C00_raw, C11_raw, solid_vf, norm_perim, std_2 = surrogate(
+                        a, b, m, n1, n2, n3, use_ste_round_m=use_ste
+                    )
+                    if cfg.lcb_kappa > 0.0:
+                        C00_raw = C00_raw * torch.pow(10.0, -cfg.lcb_kappa * std_2[:, 0])
+                        C11_raw = C11_raw * torch.pow(10.0, -cfg.lcb_kappa * std_2[:, 1])
+                    logC_std = std_2.mean(dim=1)
 
-            fluid_loss, S = solver.solve_and_objective(C00, C11, theta)
+            C00 = perm_scale * C00_raw + eps
+            C11 = perm_scale * C11_raw + eps
+            fluid_vf = 1.0 - solid_vf
+            elem_perim = mesh.elem_dx * cfg.perim_scale * perim_mult * norm_perim
+
+            eps_c = solver.cell_scale_eps if cfg.cell_scale_eps is None else float(cfg.cell_scale_eps)
+            if is_global_tensor:
+                C01 = perm_scale * C01_raw
+                fluid_loss, S = solver.solve_and_objective_tensor(C00, C11, C01, cell_scale_eps=eps_c)
+            else:
+                C01 = None
+                fluid_loss, S = solver.solve_and_objective(C00, C11, theta, cell_scale_eps=eps_c)
 
             if epoch == 0 or (cfg.re_init_j0_epoch is not None and epoch == cfg.re_init_j0_epoch):
                 J0 = fluid_loss.item()
@@ -352,10 +450,13 @@ def run_direct_geom_optimization(
 
             last_state = {
                 "epoch": epoch,
+                "lattice_mode": cfg.lattice_mode,
+                "cell_scale_eps": eps_c,
                 "shape_params_6": sp6_np.copy(),
                 "theta": th_np.copy(),
                 "C00": C00.detach().cpu().numpy().copy(),
                 "C11": C11.detach().cpu().numpy().copy(),
+                "C01": C01.detach().cpu().numpy().copy() if C01 is not None else np.zeros(len(sp6_np), dtype=np.float64),
                 "S": S.detach().cpu().numpy().copy(),
                 "dissipated_power": J_val,
                 "contact_area": G_val,
@@ -368,7 +469,7 @@ def run_direct_geom_optimization(
 
             if epoch % cfg.print_every == 0 or epoch == cfg.num_epochs - 1:
                 print(
-                    f"  [{cfg.mode}] Ep {epoch:3d}/{cfg.num_epochs-1} | J={J_val:8.4f} | "
+                    f"  [{cfg.lattice_mode}:{cfg.mode}] Ep {epoch:3d}/{cfg.num_epochs-1} | J={J_val:8.4f} | "
                     f"Gamma={G_val:6.2f} | fluid_vf={vf_val:.4f} | g={g.item():+.4f}",
                     flush=True,
                 )

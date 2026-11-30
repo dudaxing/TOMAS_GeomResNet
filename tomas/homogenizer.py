@@ -11,8 +11,25 @@ import numpy as np
 import scipy.sparse as sp
 
 
+def hex_lattice_dims(mode: str = "equal_area") -> Tuple[float, float, float]:
+    """Return (lx, ly, pitch) for a 60-degree equilateral hexagonal (triangular) periodic unit cell.
+
+    - 'equal_area': A_hex = lx * ly = 1.0 (same pillar density as unit square), pitch = sqrt(2/sqrt(3)) ~ 1.07457
+    - 'equal_pitch': pitch = 1.0 (same center-to-center distance as unit square), A_hex = sqrt(3)/2 ~ 0.86603
+    """
+    if mode == "equal_area":
+        pitch = float(np.sqrt(2.0 / np.sqrt(3.0)))
+    elif mode == "equal_pitch":
+        pitch = 1.0
+    else:
+        raise ValueError(f"Unknown hex lattice normalization mode: {mode}")
+    lx = pitch
+    ly = float(0.5 * np.sqrt(3.0) * pitch)
+    return lx, ly, pitch
+
+
 def _element_mat_vec(a: float, b: float, phi: float):
-    """Exact port of elementMatVec in dataset/fluidHomogenization.m."""
+    """Exact port of elementMatVec in dataset/fluidHomogenization.m, with radian fix for phi != 90."""
     CMu = np.diag([2.0, 2.0, 1.0])
     xx = np.array([-1.0 / np.sqrt(3.0), 1.0 / np.sqrt(3.0)])
     yy = xx
@@ -24,8 +41,14 @@ def _element_mat_vec(a: float, b: float, phi: float):
     pe = np.zeros((4, 4), dtype=np.float64)
     le = np.zeros((4, 1), dtype=np.float64)
 
-    # Exact match with fluidHomogenization.m line 88
-    h2 = 4.0 * (a**2 + b**2 + 2.0 * a * b * abs(np.cos(phi) / np.sin(phi)))
+    phi_rad = phi * np.pi / 180.0
+    if abs(phi - 90.0) < 1e-9:
+        # Exact match with fluidHomogenization.m line 88 for backward-compatible square cells
+        h2 = 4.0 * (a**2 + b**2 + 2.0 * a * b * abs(np.cos(phi) / np.sin(phi)))
+    else:
+        # Exact parallelogram diagonal length squared using phi in radians
+        b_slant = b / np.sin(phi_rad)
+        h2 = 4.0 * (a**2 + b_slant**2 + 2.0 * a * b_slant * abs(np.cos(phi_rad)))
     stab = h2 / 12.0
 
     L = np.zeros((3, 4), dtype=np.float64)
@@ -33,7 +56,6 @@ def _element_mat_vec(a: float, b: float, phi: float):
     L[1, 3] = 1.0
     L[2, 1:3] = 1.0
 
-    phi_rad = phi * np.pi / 180.0
     coords = np.array([
         [-a, a, a + 2.0 * b / np.tan(phi_rad), 2.0 * b / np.tan(phi_rad) - a],
         [-b, -b, b, b],
@@ -95,6 +117,7 @@ class FastFluidHomogenizer:
         zeta_fluid: float = 0.0,
         phi: float = 90.0,
         mtype: int = 11,
+        exact_integral: Optional[bool] = None,
     ):
         from pypardiso import PyPardisoSolver
 
@@ -102,6 +125,11 @@ class FastFluidHomogenizer:
         self.nely = nely
         self.lx = lx
         self.ly = ly
+        self.phi = phi
+        self.cell_area = lx * ly
+        # Default: preserve exact MATLAB nodal sum for phi=90 backward compatibility,
+        # use strictly symmetric zero-overcount FE integral F^T chi / |Y| for non-square / hex cells.
+        self.exact_integral = (abs(phi - 90.0) > 1e-9) if exact_integral is None else bool(exact_integral)
         self.zeta_solid = zeta_solid
         self.zeta_fluid = zeta_fluid
         self.nel = nelx * nely
@@ -247,15 +275,19 @@ class FastFluidHomogenizer:
         # Phase 23: numerical factorization + solve reusing symbolic factorization!
         self.solver.set_phase(23)
         chi_sol = self.solver._call_pardiso(A, self.F_sol)
-        chi = np.zeros((self.ndof, 2), dtype=np.float64)
-        chi[:-1, :] = chi_sol
-
-        CH = np.zeros((2, 2), dtype=np.float64)
-        CH[0, 0] = np.sum(chi[self.dofVector_u, 0])
-        CH[0, 1] = np.sum(chi[self.dofVector_v, 0])
-        CH[1, 0] = np.sum(chi[self.dofVector_u, 1])
-        CH[1, 1] = np.sum(chi[self.dofVector_v, 1])
-        CH /= self.nel
+        if self.exact_integral:
+            # Exact area-weighted periodic FE homogenization integral:
+            # CH_ij = (1 / |Y|) \int_Y chi_i^(j) dY = (F^T chi) / |Y| (guaranteed symmetric SPD!)
+            CH = (self.F_sol.T @ chi_sol) / self.cell_area
+        else:
+            chi = np.zeros((self.ndof, 2), dtype=np.float64)
+            chi[:-1, :] = chi_sol
+            CH = np.zeros((2, 2), dtype=np.float64)
+            CH[0, 0] = np.sum(chi[self.dofVector_u, 0])
+            CH[0, 1] = np.sum(chi[self.dofVector_v, 0])
+            CH[1, 0] = np.sum(chi[self.dofVector_u, 1])
+            CH[1, 1] = np.sum(chi[self.dofVector_v, 1])
+            CH /= self.nel
         return CH
 
     def close(self):
@@ -266,12 +298,23 @@ class FastFluidHomogenizer:
 _WORKER_HOM: Optional[FastFluidHomogenizer] = None
 
 
-def _init_worker(nelx: int, nely: int, mtype: int, threads_per_worker: int):
+def _init_worker(
+    nelx: int,
+    nely: int,
+    mtype: int,
+    threads_per_worker: int,
+    lx: float = 1.0,
+    ly: float = 1.0,
+    phi: float = 90.0,
+    exact_integral: Optional[bool] = None,
+):
     os.environ["MKL_NUM_THREADS"] = str(threads_per_worker)
     os.environ["OMP_NUM_THREADS"] = str(threads_per_worker)
     os.environ["OPENBLAS_NUM_THREADS"] = str(threads_per_worker)
     global _WORKER_HOM
-    _WORKER_HOM = FastFluidHomogenizer(nelx=nelx, nely=nely, mtype=mtype)
+    _WORKER_HOM = FastFluidHomogenizer(
+        nelx=nelx, nely=nely, lx=lx, ly=ly, phi=phi, mtype=mtype, exact_integral=exact_integral
+    )
 
 
 def _worker_homogenize_chunk(chunk_imgs: np.ndarray) -> np.ndarray:
@@ -296,6 +339,10 @@ def homogenize_batch_parallel(
     mtype: int = -2,
     chunk_size: int = 25,
     progress_callback=None,
+    lx: float = 1.0,
+    ly: float = 1.0,
+    phi: float = 90.0,
+    exact_integral: Optional[bool] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Homogenize a batch of (N, nelx, nely) images in parallel across CPU workers.
 
@@ -303,7 +350,9 @@ def homogenize_batch_parallel(
     """
     N = mstr_images.shape[0]
     if N <= 8 or num_workers <= 1:
-        hom = FastFluidHomogenizer(nelx=nelx, nely=nely, mtype=mtype)
+        hom = FastFluidHomogenizer(
+            nelx=nelx, nely=nely, lx=lx, ly=ly, phi=phi, mtype=mtype, exact_integral=exact_integral
+        )
         out = np.zeros((N, 4), dtype=np.float64)
         for i in range(N):
             ch = hom.homogenize(mstr_images[i])
@@ -319,7 +368,7 @@ def homogenize_batch_parallel(
     with ProcessPoolExecutor(
         max_workers=num_workers,
         initializer=_init_worker,
-        initargs=(nelx, nely, mtype, threads_per_worker),
+        initargs=(nelx, nely, mtype, threads_per_worker, lx, ly, phi, exact_integral),
     ) as ex:
         futures = {ex.submit(_worker_homogenize_chunk, c): idx for idx, c in enumerate(chunks)}
         from concurrent.futures import as_completed

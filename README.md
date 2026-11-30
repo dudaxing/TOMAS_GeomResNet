@@ -51,7 +51,7 @@ Full Python/MKL-PARDISO reproduction of **TOMAS** (*Padhy et al., 2024, Structur
 
 ## Branch `feat/mi-vae-turbo-bo`: Tian et al. (2024) 4-Module Hybrid Framework & Ablations
 
-Inspired by *Tian et al. (2024, MGE Advances, 2(4):e79 — "High-dimensional Bayesian optimization for metamaterial design")*, this branch adds four modular, independently ablated upgrades atop `main`:
+Inspired by *Tian et al. (2024, MGE Advances, 2(4):e79 — "High-dimensional Bayesian optimization for metamaterial design")*, this lineage adds four modular, independently ablated upgrades atop `main`:
 
 1. **Module A — Cross-Topology 5-Family Physics-Aligned `MI-SDF-VAE` (`tomas/multi_topology.py`, `tomas/mi_vae.py`, `scripts/23_mi_sdf_vae_cross_topology.py`)**
    - Unifies **5 heterogeneous hydrodynamic topology families** (`SuperShape`, `Hydrofoil`, `HollowRing`, `SlottedDual`, `CrossLouver`) via analytical 2D SDFs on `[-1, 1]^2` (`3,000` exact $150\times 150$ Stokes homogenizations, zero catalog snapping).
@@ -79,26 +79,94 @@ Inspired by *Tian et al. (2024, MGE Advances, 2(4):e79 — "High-dimensional Bay
 
 ---
 
+## Hexagonal Lattice Branch (`feat/hexagonal-lattice`)
+
+This branch systematically evaluates the hydrodynamic and multiscale optimization impact of replacing the Cartesian **Square** unit-cell arrangement with a **Staggered Hexagonal (Triangular) Lattice** ($\phi = 60^\circ$) across two lattice normalizations (**Equal Unit-Cell Area** $A_{\text{hex}}=1$ and **Equal Center-to-Center Pitch** $L_h=1$, $+15.47\%$ pillar density / $+7.46\%$ surface-area density) and two rotation paradigms:
+
+1. **Phase 1 — `Hex-Local` (`HexLocalResNetEnsemble`, 6,000 shapes, 5-Ensemble)**: TOMAS-equivalent local-frame rotation $\mathbf{R}(\theta)\mathbf{C}_{\text{hex}}(0)^{-1}\mathbf{R}(\theta)^T$ for strict single-variable A/B comparison (`C00` Med `0.35%`, `C11` Med `0.28%`, Frob Med `0.37%`, $R^2=0.99955$).
+2. **Phase 2 — `Hex-Global` (`HexGlobalTensorResNetEnsemble`, 3,600 base $\to$ 43,200 $12\times D_6$ symmetry-augmented shapes, 5-Ensemble)**: Globally fixed staggered hexagonal lattice with internal obstacle rotation $\theta_{\text{in}} \in [0, 2\pi)$ predicting a **guaranteed-SPD full $2\times 2$ symmetric permeability tensor** $(C_{00}, C_{11}, C_{01})$ (`0` SPD violations, `C00` Med `0.50%`, `C11` Med `0.56%`, Tensor Frob Med `1.15%`, $R^2=0.99987$).
+
+### Key Hexagonal vs. Square Findings
+- **Analytical & Unit-Cell Physics**: Verified against Sangani & Acrivos (1982) and Gebart (1992). Hexagonal equal-area packing delivers **$+2.0\%$ ($v_s=0.25$) $\to$ $+39\%$ ($v_s=0.50$) $\to$ $2.51\times$ ($v_s=0.65$) $\to$ $5.79\times$ ($v_s=0.72$)** higher permeability than square packing, and is nearly **$6\times$ more rotationally isotropic** (max local-frame rotation tensor mismatch `21.05%` vs Square's `119.94%`).
+- **Multiscale Benchmarks (`smooth_low_m`, `nn_seed=2026`, 100% audited via $150\times 150$ FEA)**:
+  - **Bent Pipe Area ($\Gamma \ge 75.69$)**: All 4 Hex modes beat Square (`7.46`) & Paper (`7.56`), reaching **$J = 7.10$** (`hex_global_eq_area`) and **$J = 7.11$** (`hex_local_eq_area`, err `0.09%`).
+  - **Diffuser Pareto ($\Gamma = 80$)**: **`hex_global_eq_pitch` achieves $J = 38.27$** (err `0.85%`), beating both Square (`40.91`) and Paper Fig. 14 (`39.0`), while extending the `smooth_m2` ceiling from $\Gamma=71.2 \to 73.4$.
+  - **Ground-Truth $300\times 300$ Explicit Staggered Stokes**: On explicit physical obstacles in $[0,2]^2$, staggered hexagonal arrays reduce peak jet velocity overshoot (`max|u| = 3.00` vs Square's `4.34` at $\Gamma=80$ for `hex_global_eq_pitch`) and substantially lower explicit viscous dissipation across most modes (`J_fs = 68.7–185.8` vs Square's `313.5` at $\Gamma=60$; `543.4–973.8` vs `1126.8` at $\Gamma=80$, with `hex_global_eq_area` at `1398.7`).
+
+![Hexagonal Unit-Cell Physics](figures/fig_hex_unit_cell_physics.png)
+![Hexagonal Diffuser Pareto](figures/fig_hex_diffuser_pareto.png)
+![Hexagonal Explicit 300x300 Stokes](figures/fig_hex_fullscale_stokes_comparison.png)
+
+---
+
+## Physical $\varepsilon^2$ Scaling & Coupled Convective Heat Transfer (`feat/eps-scaling-thermal`)
+
+Branched from `feat/hexagonal-lattice`, this extension addresses two fundamental multiscale physics challenges:
+
+1. **Part A — Physical Two-Scale $\varepsilon^2$ Brinkman Scaling (`scripts/17_eps_scaling_verification_and_opt.py`)**
+   - Restores exact physical micro-cell scaling $\mathbf{K}_{\text{phys}} = \varepsilon^2 \mathbf{C}_{\text{unit}}$ ($\mathbf{P}_{\text{phys}} = \frac{\mu}{\varepsilon^2}\mathbf{C}_{\text{unit}}^{-1}$) inside `FastFluidSolver` (default `cell_scale_eps=1.0` preserves 12-digit backward compatibility).
+   - Verified across $\varepsilon = 2/N$ ($N \in \{6, 10, 15, 20\}$) against explicit fine-mesh Stokes (`0.23% – 2.01%` error on Square circles, `0.68% – 1.17%` on $30^\circ$ inclined blades with global SPD tensor vs `43% – 46%` for local-frame approximation).
+   - Re-optimizing Diffuser ($\Gamma=60, 80$) at physical $\varepsilon=2/15$ slashes real $300\times 300$ explicit viscous dissipation by **`47% – 87%`** and collapses the multiscale energy gap to **`1.4% – 2.5%`** for `Hex Eq-Pitch` (`J_fs = 135.1` vs `J_hom_print = 136.9`, velocity $L_2 = 8.0\%$ at $\Gamma=80$).
+
+2. **Part B — Differentiable 2-Layer Coupled Convective Heat Transfer (`tomas/thermal_solver.py`, `scripts/18`, `scripts/19`)**
+   - Replaces TOMAS's artificial surface-area proxy ($\Gamma \ge \Gamma^*$) with a **two-way coupled 2-layer micro-pin-fin cold-plate PDE** (heated baseplate $T_s$ + SUPG-stabilized advective coolant $T_f$ on Q2 velocity nodes, exact MKL PARDISO transpose adjoint verified to `3.65e-9 ~ 2.33e-7`, `29.5 ms` per coupled fwd+bwd pass).
+   - Series-parallel pin-fin conductance $h_{\text{eff}}(v_s, a_s) = G_f(1-v_s) + \frac{(G_s v_s)(h_{\text{lat}} a_s)}{G_s v_s + h_{\text{lat}} a_s}$ calibrated with **one single scalar** ($h_{\text{lat}} = 17.31$, **`2.10%` RMSE**) against first-principles $300\times 300$ explicit 2-layer CHT (`181,202` DOFs, zero empirical Nusselt correlation).
+   - **Ground-Truth $300\times 300$ Explicit CHT Pareto Discovery**:
+     - **Low-to-moderate pumping power ($J_{\text{fs}} \in [15, 500]$)**: Staggered Hexagonal dominates Square — `Hex-Global Eq-Pitch` cuts mean chip temp by `-15.2%` (`0.0949` vs `0.1119`) at matched $J_{\text{fs}} \approx 175$, while `Hex-Local Eq-Pitch` & `Hex-Global Eq-Area` cut pumping power by **`-50% to -55%`** at matched cooling ($\bar{T}_s \approx 0.110$).
+     - **Ultra-high cooling ($J_{\text{fs}} > 1300$)**: Inline Square parallel micro-channels edge out staggered arrays (`Nu_fs = 33.75 → 38.64` vs `30.09 → 36.58`), achieving up to **3.5× Nusselt enhancement** over the empty diffuser (`Nu = 11.00`).
+
+![Physical eps2 Verification](figures/fig_eps_asymptotic_convergence.png)
+![Explicit CHT Pareto](figures/fig_thermal_explicit_cht_pareto.png)
+![Explicit CHT Fields](figures/fig_thermal_explicit_cht_fields.png)
+
+---
+
+## High-Re Navier-Stokes Inertia & Asymmetric 3-Hotspot Chip Cooling (`feat/navier-stokes-hotspot`)
+
+Branched from `feat/eps-scaling-thermal`, this extension upgrades both hydrodynamics and chip-level thermal targeting to high-Reynolds-number inertial flow and non-uniform multi-core hot-spot suppression:
+
+1. **Nonlinear Navier-Stokes–Brinkman–Forchheimer Solver & Exact Adjoint (`tomas/ns_fluid_solver.py`)**
+   - Full steady laminar inertial Q2-Q1 Taylor-Hood solver (`FastNSFluidSolver`) combining macro convective inertia $\rho(\mathbf{u}\cdot\nabla)\mathbf{u}$ (exact $3\times 3$ Gauss-Legendre Q2 quadrature) + smooth pore-scale Ward-Forchheimer drag $\rho \beta_F |\mathbf{u}|_\delta \mathbf{u}$ + $\varepsilon^2$-calibrated Brinkman tensor $\mathbf{P}_{\text{phys}}$.
+   - Exact-Jacobian damped Newton-Raphson with warm-start & Reynolds continuation + exact nonlinear transpose adjoint $\mathbf{J}_T(\mathbf{S}^*)^T \boldsymbol{\lambda} = \partial L / \partial \mathbf{S}$ (`51 ms` per Re=300 coupled fwd+bwd pass; all 6 FD gradients `C00, C11, C01, vs, h_eff, k_eff` verified to `1.54e-8 – 1.68e-7`).
+   - Ground-truth $300\times 300$ explicit stabilized Q1-Q1 Navier-Stokes Newton solver (`solve_explicit_diffuser_ns_from_polygons`) calibrated across $\mathrm{Re} \in \{0, 50, 150, 300\}$ (`c_F = 0.0278`, halving inertial multiplier RMSE from `4.73%` to `2.24%`).
+2. **Asymmetric 3-Hotspot Multi-Core Die & Smooth $p$-Norm ($p=12$) Thermal Objective (`tomas/thermal_solver.py`, `scripts/20..22`)**
+   - Models an asymmetric 3-core processor die ($q_{\text{bg}}=0.25$ + H1 `(0.65, 1.58)`, H2 `(1.42, 0.42)` dead-zone GPU core, H3 `(1.35, 1.38)`) with `sym_x_axis=False` so microstructures freely form asymmetric turning-vane louvers and bypass plenums.
+   - Single-scalar calibrated thermal conductance ($h_{\text{lat}} = 41.43$ at $\mathrm{Pe}=80$) achieves **`1.35%` RMSE** across $\mathrm{Re} = 0..300$, and **`0.2% – 6.8%`** $T_{s,p12}$ agreement against $300\times 300$ explicit NS+CHT in the active cooling regime (`w_T ∈ {0.70, 0.85}`).
+   - **Ground-Truth $300\times 300$ Explicit NS+CHT Pareto Discovery ($\mathrm{Re}=150, \mathrm{Pe}=80$)**:
+     - Asymmetric pin-fin grading slashes peak hot-spot temperature by **`-70.8%`** (`0.1446 → 0.0422` for `Hex-Global Eq-Pitch` at `w_T=0.85`).
+     - At `w_T=0.70`, both **`Hex-Global Eq-Pitch`** (`J_fs=1142, T_max=0.0531`, **`-15.8%` pumping power**) and **`Hex-Global Eq-Area`** (`J_fs=1279, T_max=0.0522`, **`-5.7%` power & `-3.7%` peak temp**) strictly dominate inline `Square` (`J_fs=1356, T_max=0.0542`) on real explicit Navier-Stokes + CHT physics!
+
+![NS Forchheimer Calibration](figures/fig_ns_forchheimer_re_sweep.png)
+![NS Multi-Hotspot Pareto](figures/fig_ns_multihotspot_pareto.png)
+![Explicit 300x300 NS+CHT Verification](figures/fig_ns_explicit_pareto_and_cross_eval.png)
+![Explicit 300x300 NS+CHT Physical Fields](figures/fig_ns_hotspot_explicit_fields.png)
+
+---
+
 ## Repository Structure
 
 ```text
 TOMAS_GeomResNet/
 ├── tomas/                                  # Core Python package
-│   ├── supershape.py                       # Gielis super-shape & Shapely density projection
-│   ├── homogenizer.py                      # Exact MKL PARDISO 150x150 Stokes homogenizer
-│   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman solver + PARDISO adjoint
+│   ├── supershape.py                       # Gielis super-shape + Square & 60° Hex periodic density projection
+│   ├── homogenizer.py                      # Exact MKL PARDISO 150x150 Stokes homogenizer (Square + 60° Hex)
+│   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman solver + ε² scaling + full SPD tensor adjoints
+│   ├── ns_fluid_solver.py                  # Nonlinear Q2-Q1 Navier-Stokes-Forchheimer solver + exact adjoint + 300x300 NS
+│   ├── thermal_solver.py                   # Differentiable 2-layer SUPG thermal solver (uniform & 3-hotspot p-norm) + 300x300 CHT
 │   ├── vae_model.py                        # Baseline 10D -> 2D VAE (Padhy et al. 2024)
 │   ├── enhanced_surrogate.py               # On-manifold calibrated 2D VAE (Calibrated2DVAE)
-│   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble (v1/v2)
+│   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble + DKL calibration
+│   ├── hex_surrogate.py                    # HexGeometryLayer (210D), HexLocal & HexGlobal SPD Tensor Ensembles + D6 aug
 │   ├── optimizer.py                        # Latent-space multiscale topology optimization engine
-│   ├── geom_optimizer.py                   # Direct geometry optimizer (smooth_m2, smooth_low_m, full_6d + TR/LCB/Fab)
+│   ├── geom_optimizer.py                   # Direct geometry optimizer (Square + 4 Hex modes + ε² scaling + TR/LCB/Fab)
 │   ├── multi_topology.py                   # 5-family heterogeneous analytical 2D SDF generator & physics metrics
 │   ├── mi_vae.py                           # Unbiased NWJ Mutual Information estimator, MI-SDF-VAE & MI-Param-VAE
 │   ├── turbo_bo.py                         # Pure-PyTorch float64 DeepKernelGP, TuRBO-1/3 & TuRBO-AL engine
-│   ├── hybrid_fullscale_turbo.py           # Fast reusable PARDISO explicit Stokes solver & 16D flow-aligned TuRBO
-│   └── plotting.py                         # Vectorized PolyCollection multiscale visualization helpers
-├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 12, 23 -> 26)
-│   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes
+│   ├── hybrid_fullscale_turbo.py           # Fast reusable PARDISO explicit Stokes/CHT solvers & thermo-fluid TuRBO
+│   ├── flagship_engine.py                  # Unified 4-Stage Flagship Multiscale Thermal-Fluid Metamaterial Engine
+│   └── plotting.py                         # Vectorized Square & Staggered Hexagonal Voronoi visualization helpers
+├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 27)
+│   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes (Square)
 │   ├── 02_train_vae_and_eval.py            # Train baseline 2D VAE & Table 1 audit
 │   ├── 03_exp_ideal_microstructure.py      # Sec 3.1 ideal microstructure search
 │   ├── 04_exp_bent_pipe.py                 # Sec 3.2 & 3.3 bent pipe benchmarks
@@ -110,11 +178,22 @@ TOMAS_GeomResNet/
 │   ├── 10_rerun_benchmarks_enhanced.py     # Enhanced 2D VAE benchmark re-audits
 │   ├── 11_geom_resnet_opt_benchmarks.py    # Zero-bottleneck Geom-ResNet v1 benchmarks
 │   ├── 12_active_learning_and_smooth_low_m.py # Active learning (v2-AL) & 3-head smooth_low_m suite
+│   ├── 13_hex_homogenization_verify_and_physics.py # 60° Hex homogenizer verification & unit-cell physics atlas
+│   ├── 14_train_hex_surrogates.py          # Train & AL-refine Hex-Local & Hex-Global (D6 12x SPD) ensembles
+│   ├── 15_hex_multiscale_benchmarks.py     # Full Square vs 4 Hex multiscale benchmark & 150x150 audit suite
+│   ├── 16_hex_fullscale_explicit_stokes.py # Ground-truth 300x300 explicit staggered hexagonal Stokes verification
+│   ├── 17_eps_scaling_verification_and_opt.py # Physical ε² asymptotic verification & ε=2/15 re-optimization
+│   ├── 18_thermal_fluid_coupled_opt.py     # 2-layer thermal calibration & coupled thermal-fluid Pareto optimization
+│   ├── 19_thermal_fullscale_cht_verify.py  # Ground-truth 300x300 explicit Stokes + 2-layer CHT Pareto verification
+│   ├── 20_ns_forchheimer_calibration_and_re_sweep.py # 300x300 explicit NS Re=0..300 sweep & Ward-Forchheimer/3-HS calibration
+│   ├── 21_ns_multihotspot_coupled_opt.py   # Asymmetric 3-hotspot Re=0..300 sweep & 5-lattice Re=150 Pareto optimization
+│   ├── 22_ns_hotspot_fullscale_verify.py   # Ground-truth 300x300 explicit NS + 2-layer 3-hotspot CHT verification
 │   ├── 23_mi_sdf_vae_cross_topology.py     # Module A: 5-family MI-SDF-VAE & tabular MI-VAE ablations
 │   ├── 24_turbo_unit_cell_inverse_design.py # Module B: TuRBO-1/3 vs Global-BO unit-cell inverse & discovery ablations
 │   ├── 25_trust_region_adjoint_and_al.py   # Module C: DKL-GP calibration, TuRBO-AL & TR-Adjoint ablations
-│   └── 26_hybrid_adjoint_turbo_fullscale.py # Module D: Hybrid Stage-1 Adjoint + Stage-2 TuRBO explicit Stokes ablation
-├── data/                                   # Compact homogenized datasets (*.npz, ~1.3 MB total)
+│   ├── 26_hybrid_adjoint_turbo_fullscale.py # Module D: Hybrid Stage-1 Adjoint + Stage-2 TuRBO explicit Stokes ablation
+│   └── 27_flagship_engine_e2e_benchmarks.py # Unified 4-Stage Flagship Thermal-Fluid Engine E2E Suite (Stokes + Re=150 NS-CHT)
+├── data/                                   # Compact homogenized datasets (*.npz)
 ├── results/                                # Complete JSON audit & benchmark records
 ├── figures/                                # Publication figures
 └── requirements.txt
