@@ -1,0 +1,308 @@
+{
+  "dkl_calibration_info": {
+    "n_landmarks": 420,
+    "nll_c00": 1.4049775650188545,
+    "nll_c11": 1.1441276633263888,
+    "std_scale": [
+      0.5,
+      0.5691553171796107
+    ]
+  },
+  "uncertainty_calibration_400": {
+    "Raw_5Ensemble_Std": {
+      "spearman_c00": 0.298612116325727,
+      "spearman_c11": 0.36922318264489146,
+      "cov90_c00_pct": 51.24999999999999,
+      "cov90_c11_pct": 44.0,
+      "p90_rel_err_c00_pct": 1.5405390246495263,
+      "p90_rel_err_c11_pct": 1.5286509235635797
+    },
+    "Residual_DKL_GP_Only": {
+      "spearman_c00": 0.015184326455655883,
+      "spearman_c11": 0.10390423916168247,
+      "cov90_c00_pct": 99.25,
+      "cov90_c11_pct": 97.5,
+      "p90_rel_err_c00_pct": 1.6664124774180622,
+      "p90_rel_err_c11_pct": 1.5679251832319705
+    },
+    "Combined_DKL_Plus_Ens": {
+      "spearman_c00": 0.2668820430127688,
+      "spearman_c11": 0.28640991506196917,
+      "cov90_c00_pct": 97.5,
+      "cov90_c11_pct": 94.0,
+      "p90_rel_err_c00_pct": 1.6664124774180622,
+      "p90_rel_err_c11_pct": 1.5679251832319705
+    }
+  },
+  "al_acquisition_ablation": {
+    "budgets": [
+      80,
+      160,
+      320
+    ],
+    "strategies": {
+      "Random": {
+        "p90_pct": [
+          2.008348179853852,
+          2.012205688549855,
+          1.9988805064773665
+        ],
+        "med_pct": [
+          0.6063964295611634,
+          0.6068963828622291,
+          0.6148130479217397
+        ]
+      },
+      "Ensemble_TopK": {
+        "p90_pct": [
+          2.0696564959553374,
+          2.0703721324874262,
+          2.1044033782646623
+        ],
+        "med_pct": [
+          0.6174267670455923,
+          0.6089928355065737,
+          0.6226403173036462
+        ]
+      },
+      "TuRBO_DKL_TR": {
+        "p90_pct": [
+          2.0795209412723556,
+          2.1416349733770437,
+          2.0245766587713026
+        ],
+        "med_pct": [
+          0.6157952103109741,
+          0.6240726101212799,
+          0.62969395608358
+        ]
+      }
+    },
+    "v1_baseline_p90_pct": 2.211387777538733
+  },
+  "tr_adjoint_ablation": {
+    "diffuser_g80": {
+      "label": "Diffuser (Gamma=80)",
+      "variants": {
+        "C0_Baseline_v2AL": {
+          "label": "C0: main Baseline (v2-AL)",
+          "pred_J": 45.838162881168195,
+          "true_J": 45.82556550369085,
+          "rel_err_J_pct": 0.027489846200226053,
+          "true_Gamma": 72.52286253687058,
+          "true_fluid_vf": 0.7106450412687326,
+          "c00_med_err_pct": 2.3374042029677606,
+          "c00_p90_err_pct": 6.655704015493079,
+          "c11_med_err_pct": 0.4582645861298723,
+          "c11_p90_err_pct": 1.5357272313339556,
+          "frob_med_err_pct": 0.5293393544430228,
+          "frob_p90_err_pct": 1.5403786645378659,
+          "printable_cells": 219,
+          "total_cells": 225,
+          "printable_pct": 97.33333333333334,
+          "tr_log": [],
+          "total_online_fea": 0
+        },
+        "C1_DKL_LCB_Only": {
+          "label": "C1: + DKL-LCB Uncertainty Only",
+          "pred_J": 48.513754742403684,
+          "true_J": 48.34561044998475,
+          "rel_err_J_pct": 0.3477963994122862,
+          "true_Gamma": 72.38859015273522,
+          "true_fluid_vf": 0.6482911334726443,
+          "c00_med_err_pct": 2.7595678197057336,
+          "c00_p90_err_pct": 6.689984822472981,
+          "c11_med_err_pct": 0.8406095427899083,
+          "c11_p90_err_pct": 5.595764602598231,
+          "frob_med_err_pct": 0.8417805327892911,
+          "frob_p90_err_pct": 5.608756677412006,
+          "printable_cells": 219,
+          "total_cells": 225,
+          "printable_pct": 97.33333333333334,
+          "tr_log": [],
+          "total_online_fea": 0
+        },
+        "C2_TR_Online_Only": {
+          "label": "C2: + TR-Adjoint Online FEA Only",
+          "pred_J": 44.08142932463534,
+          "true_J": 44.07573619947079,
+          "rel_err_J_pct": 0.01291668762782087,
+          "true_Gamma": 74.07372659572331,
+          "true_fluid_vf": 0.7785679352355906,
+          "c00_med_err_pct": 1.8070367765270183,
+          "c00_p90_err_pct": 5.672933103127948,
+          "c11_med_err_pct": 0.48037395382544607,
+          "c11_p90_err_pct": 1.2367711253390772,
+          "frob_med_err_pct": 0.6494621294663249,
+          "frob_p90_err_pct": 1.3978544217166158,
+          "printable_cells": 211,
+          "total_cells": 225,
+          "printable_pct": 93.77777777777779,
+          "tr_log": [
+            {
+              "round": 1,
+              "queried": 48,
+              "p90_err_pct": 9.054306371221323,
+              "tr_radius": 0.1375,
+              "action": "CONTRACT+HEAL"
+            },
+            {
+              "round": 2,
+              "queried": 48,
+              "p90_err_pct": 7.238891187431183,
+              "tr_radius": 0.08,
+              "action": "CONTRACT+HEAL"
+            }
+          ],
+          "total_online_fea": 96
+        },
+        "C3_Full_LCB_TR_Fab": {
+          "label": "C3: Full (DKL-LCB + TR-Adjoint + Fab)",
+          "pred_J": 48.66592877481011,
+          "true_J": 48.51573256481229,
+          "rel_err_J_pct": 0.30958248398532456,
+          "true_Gamma": 72.72369017601413,
+          "true_fluid_vf": 0.6491532027030866,
+          "c00_med_err_pct": 2.404952290593887,
+          "c00_p90_err_pct": 6.528437153707135,
+          "c11_med_err_pct": 0.30557353729726894,
+          "c11_p90_err_pct": 1.2981484342752072,
+          "frob_med_err_pct": 0.37776709443203754,
+          "frob_p90_err_pct": 1.313663382004672,
+          "printable_cells": 218,
+          "total_cells": 225,
+          "printable_pct": 96.88888888888889,
+          "tr_log": [
+            {
+              "round": 1,
+              "queried": 48,
+              "p90_err_pct": 7.024160865154716,
+              "tr_radius": 0.1375,
+              "action": "CONTRACT+HEAL"
+            },
+            {
+              "round": 2,
+              "queried": 48,
+              "p90_err_pct": 6.273902012858526,
+              "tr_radius": 0.08,
+              "action": "CONTRACT+HEAL"
+            }
+          ],
+          "total_online_fea": 96
+        }
+      }
+    },
+    "bifurcated_g70": {
+      "label": "Bifurcated Pipe (Gamma=70)",
+      "variants": {
+        "C0_Baseline_v2AL": {
+          "label": "C0: main Baseline (v2-AL)",
+          "pred_J": 24.722901407207118,
+          "true_J": 24.71149224733686,
+          "rel_err_J_pct": 0.04616944924274041,
+          "true_Gamma": 69.26260597846256,
+          "true_fluid_vf": 0.9002094454857779,
+          "c00_med_err_pct": 2.5570516717107132,
+          "c00_p90_err_pct": 6.783497770934323,
+          "c11_med_err_pct": 0.34802761081906364,
+          "c11_p90_err_pct": 1.4996239357165049,
+          "frob_med_err_pct": 0.40430100323757007,
+          "frob_p90_err_pct": 2.556192758142566,
+          "printable_cells": 171,
+          "total_cells": 256,
+          "printable_pct": 66.796875,
+          "tr_log": [],
+          "total_online_fea": 0
+        },
+        "C1_DKL_LCB_Only": {
+          "label": "C1: + DKL-LCB Uncertainty Only",
+          "pred_J": 24.853404889836106,
+          "true_J": 24.83211408687785,
+          "rel_err_J_pct": 0.08573898655493785,
+          "true_Gamma": 69.64696060177135,
+          "true_fluid_vf": 0.8995229585278901,
+          "c00_med_err_pct": 2.7588577881422185,
+          "c00_p90_err_pct": 7.134196958822857,
+          "c11_med_err_pct": 0.48778554760149995,
+          "c11_p90_err_pct": 1.8625209098754034,
+          "frob_med_err_pct": 0.6684883180549381,
+          "frob_p90_err_pct": 2.776157704257949,
+          "printable_cells": 171,
+          "total_cells": 256,
+          "printable_pct": 66.796875,
+          "tr_log": [],
+          "total_online_fea": 0
+        },
+        "C2_TR_Online_Only": {
+          "label": "C2: + TR-Adjoint Online FEA Only",
+          "pred_J": 24.517136493443886,
+          "true_J": 24.52440371173229,
+          "rel_err_J_pct": 0.02963259932362081,
+          "true_Gamma": 69.57304372116602,
+          "true_fluid_vf": 0.9000728821080797,
+          "c00_med_err_pct": 2.2479782977264633,
+          "c00_p90_err_pct": 5.981510580848614,
+          "c11_med_err_pct": 0.41614069740444737,
+          "c11_p90_err_pct": 1.6750991818336503,
+          "frob_med_err_pct": 0.5153134264481019,
+          "frob_p90_err_pct": 2.2169698695622237,
+          "printable_cells": 168,
+          "total_cells": 256,
+          "printable_pct": 65.625,
+          "tr_log": [
+            {
+              "round": 1,
+              "queried": 48,
+              "p90_err_pct": 6.62761351846954,
+              "tr_radius": 0.1375,
+              "action": "CONTRACT+HEAL"
+            },
+            {
+              "round": 2,
+              "queried": 48,
+              "p90_err_pct": 7.916250582842117,
+              "tr_radius": 0.08,
+              "action": "CONTRACT+HEAL"
+            }
+          ],
+          "total_online_fea": 96
+        },
+        "C3_Full_LCB_TR_Fab": {
+          "label": "C3: Full (DKL-LCB + TR-Adjoint + Fab)",
+          "pred_J": 25.19911342767542,
+          "true_J": 25.181796733065532,
+          "rel_err_J_pct": 0.06876671586801726,
+          "true_Gamma": 70.04418891691681,
+          "true_fluid_vf": 0.9040524739210594,
+          "c00_med_err_pct": 2.575982733348705,
+          "c00_p90_err_pct": 7.25761666801177,
+          "c11_med_err_pct": 0.42030964380058067,
+          "c11_p90_err_pct": 1.415942938630107,
+          "frob_med_err_pct": 0.47807970646598036,
+          "frob_p90_err_pct": 1.7466321783457692,
+          "printable_cells": 235,
+          "total_cells": 256,
+          "printable_pct": 91.796875,
+          "tr_log": [
+            {
+              "round": 1,
+              "queried": 48,
+              "p90_err_pct": 7.216988407441287,
+              "tr_radius": 0.1375,
+              "action": "CONTRACT+HEAL"
+            },
+            {
+              "round": 2,
+              "queried": 48,
+              "p90_err_pct": 6.0056895038422935,
+              "tr_radius": 0.08,
+              "action": "CONTRACT+HEAL"
+            }
+          ],
+          "total_online_fea": 96
+        }
+      }
+    }
+  },
+  "total_sec": 914.5784642696381
+}

@@ -143,6 +143,15 @@ class DirectOptConfig:
     re_init_j0_epoch: Optional[int] = 20
     print_every: int = 100
     init_state_dict: Optional[dict] = None
+    # Module C (Tian et al. 2024 Trust-Region & Epistemic Uncertainty Protection — 0.0 preserves exact main behavior!)
+    uncertainty_penalty_weight: float = 0.0
+    lcb_kappa: float = 0.0
+    min_solid_vf: Optional[float] = None
+    min_solid_vf_weight: float = 0.0
+    trust_region_anchor_sp6: Optional[np.ndarray] = None
+    trust_region_radius: Optional[float] = None
+    trust_region_weight: float = 0.0
+    lock_hard_lobes_ce: float = 0.0
 
 
 def run_direct_geom_optimization(
@@ -150,7 +159,7 @@ def run_direct_geom_optimization(
     surrogate: GeomResNetEnsemble,
     cfg: DirectOptConfig,
 ) -> Dict:
-    """Run direct zero-bottleneck topology optimization using GeomResNetEnsemble."""
+    """Run direct zero-bottleneck topology optimization using GeomResNetEnsemble or DKLCalibratedGeomSurrogate."""
     t0 = time.time()
     mesh = solver.mesh
 
@@ -188,17 +197,33 @@ def run_direct_geom_optimization(
     optimizer = optim.Adam(net.parameters(), amsgrad=True, lr=cfg.lr)
     use_ste = cfg.mode != "smooth_m2"
 
+    # Optional normalized parameter trust-region anchor (Module C)
+    tr_anchor_t = None
+    if cfg.trust_region_anchor_sp6 is not None and cfg.trust_region_radius is not None and cfg.trust_region_weight > 0.0:
+        # Normalize continuous shape dims (a, b, n1, n2, n3) to [0, 1]
+        anc = cfg.trust_region_anchor_sp6
+        anc_n = np.column_stack([
+            (anc[:, 0] - 0.05) / 0.70,
+            (anc[:, 1] - 0.05) / 0.70,
+            (anc[:, 3] - 2.0) / 8.0,
+            (anc[:, 4] - 2.0) / 6.0,
+            (anc[:, 5] - 2.0) / 6.0,
+        ])
+        tr_anchor_t = torch.tensor(anc_n, dtype=torch.float64)
+
     history = {
         "epoch": [],
         "dissipated_power": [],
         "contact_area": [],
         "fluid_vol_frac": [],
         "constraint_val": [],
+        "logC_std_mean": [],
     }
     snapshots = {}
     J0 = 1.0
     eps = 1e-6
     last_state = {}
+    idx_lock = None
 
     prev_threads = torch.get_num_threads()
     torch.set_num_threads(4)
@@ -216,6 +241,8 @@ def run_direct_geom_optimization(
                 lobe_logits = aux["lobe_logits"]
                 w_soft = torch.softmax(lobe_logits / tau, dim=1)  # (B, 3)
                 if frac >= 0.70:
+                    if cfg.lock_hard_lobes_ce > 0.0 and idx_lock is None:
+                        idx_lock = torch.argmax(lobe_logits, dim=1).detach()
                     idx_hard = torch.argmax(lobe_logits, dim=1)
                     w_hard = torch.nn.functional.one_hot(idx_hard, num_classes=3).to(dtype=torch.float64)
                     w = (w_hard - w_soft).detach() + w_soft
@@ -241,17 +268,31 @@ def run_direct_geom_optimization(
                 logC11_k = torch.log10(torch.clamp(C11_3, min=1e-12)).view(3, B).T
                 vf_k = vf_3.view(3, B).T
                 per_k = per_3.view(3, B).T
-                std_k = std_3.mean(dim=1).view(3, B).T
+                std0_k = std_3[:, 0].view(3, B).T
+                std1_k = std_3[:, 1].view(3, B).T
 
-                C00_raw = torch.pow(10.0, torch.sum(w * logC00_k, dim=1))
-                C11_raw = torch.pow(10.0, torch.sum(w * logC11_k, dim=1))
+                logC00_mix = torch.sum(w * logC00_k, dim=1)
+                logC11_mix = torch.sum(w * logC11_k, dim=1)
+                std0_mix = torch.sum(w * std0_k, dim=1)
+                std1_mix = torch.sum(w * std1_k, dim=1)
+                if cfg.lcb_kappa > 0.0:
+                    # Conservative Lower Confidence Bound (LCB) on permeability prevents OOD over-optimism!
+                    C00_raw = torch.pow(10.0, logC00_mix - cfg.lcb_kappa * std0_mix)
+                    C11_raw = torch.pow(10.0, logC11_mix - cfg.lcb_kappa * std1_mix)
+                else:
+                    C00_raw = torch.pow(10.0, logC00_mix)
+                    C11_raw = torch.pow(10.0, logC11_mix)
                 solid_vf = torch.sum(w * vf_k, dim=1)
                 norm_perim = torch.sum(w * per_k, dim=1)
-                logC_std = torch.sum(w * std_k, dim=1)
+                logC_std = 0.5 * (std0_mix + std1_mix)
             else:
-                C00_raw, C11_raw, solid_vf, norm_perim, logC_std = surrogate(
+                C00_raw, C11_raw, solid_vf, norm_perim, std_2 = surrogate(
                     a, b, m, n1, n2, n3, use_ste_round_m=use_ste
                 )
+                if cfg.lcb_kappa > 0.0:
+                    C00_raw = C00_raw * torch.pow(10.0, -cfg.lcb_kappa * std_2[:, 0])
+                    C11_raw = C11_raw * torch.pow(10.0, -cfg.lcb_kappa * std_2[:, 1])
+                logC_std = std_2.mean(dim=1)
             C00 = C00_raw + eps
             C11 = C11_raw + eps
             fluid_vf = 1.0 - solid_vf
@@ -272,6 +313,21 @@ def run_direct_geom_optimization(
 
             total_loss = fluid_loss / J0 + alpha * (g**2)
 
+            # Optional Module C regularizers (all disabled by default -> 100% backward compatible!)
+            if cfg.uncertainty_penalty_weight > 0.0:
+                total_loss = total_loss + cfg.uncertainty_penalty_weight * torch.mean(logC_std.pow(2))
+            if cfg.min_solid_vf is not None and cfg.min_solid_vf_weight > 0.0:
+                total_loss = total_loss + cfg.min_solid_vf_weight * torch.mean(torch.relu(cfg.min_solid_vf - solid_vf).pow(2))
+            if tr_anchor_t is not None:
+                cur_n = torch.stack([
+                    (a - 0.05) / 0.70, (b - 0.05) / 0.70,
+                    (n1 - 2.0) / 8.0, (n2 - 2.0) / 6.0, (n3 - 2.0) / 6.0,
+                ], dim=1)
+                dist_tr = torch.sqrt(torch.mean((cur_n - tr_anchor_t).pow(2), dim=1) + 1e-12)
+                total_loss = total_loss + cfg.trust_region_weight * torch.mean(torch.relu(dist_tr - cfg.trust_region_radius).pow(2))
+            if cfg.lock_hard_lobes_ce > 0.0 and idx_lock is not None and cfg.mode == "smooth_low_m":
+                total_loss = total_loss + cfg.lock_hard_lobes_ce * torch.nn.functional.cross_entropy(aux["lobe_logits"], idx_lock)
+
             sp6_np = torch.stack([a, b, m, n1, n2, n3], dim=1).detach().cpu().numpy()
             th_np = theta.detach().cpu().numpy()
             G_val = torch.sum(elem_perim).item()
@@ -283,6 +339,7 @@ def run_direct_geom_optimization(
             history["contact_area"].append(G_val)
             history["fluid_vol_frac"].append(vf_val)
             history["constraint_val"].append(g.item())
+            history["logC_std_mean"].append(float(logC_std.mean().item()))
 
             if epoch in cfg.snapshot_epochs:
                 snapshots[epoch] = {
@@ -305,6 +362,7 @@ def run_direct_geom_optimization(
                 "fluid_vol_frac": vf_val,
                 "solid_vf_per_elem": solid_vf.detach().cpu().numpy().copy(),
                 "perim_per_elem": elem_perim.detach().cpu().numpy().copy(),
+                "logC_std_per_elem": logC_std.detach().cpu().numpy().copy(),
                 "logC_std_mean": float(logC_std.mean().item()),
             }
 

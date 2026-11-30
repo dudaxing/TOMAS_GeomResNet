@@ -49,6 +49,36 @@ Full Python/MKL-PARDISO reproduction of **TOMAS** (*Padhy et al., 2024, Structur
 
 ---
 
+## Branch `feat/mi-vae-turbo-bo`: Tian et al. (2024) 4-Module Hybrid Framework & Ablations
+
+Inspired by *Tian et al. (2024, MGE Advances, 2(4):e79 — "High-dimensional Bayesian optimization for metamaterial design")*, this branch adds four modular, independently ablated upgrades atop `main`:
+
+1. **Module A — Cross-Topology 5-Family Physics-Aligned `MI-SDF-VAE` (`tomas/multi_topology.py`, `tomas/mi_vae.py`, `scripts/23_mi_sdf_vae_cross_topology.py`)**
+   - Unifies **5 heterogeneous hydrodynamic topology families** (`SuperShape`, `Hydrofoil`, `HollowRing`, `SlottedDual`, `CrossLouver`) via analytical 2D SDFs on `[-1, 1]^2` (`3,000` exact $150\times 150$ Stokes homogenizations, zero catalog snapping).
+   - Unbiased NWJ Mutual Information maximization (bounded smooth critic, $5\tanh(\cdot/5)$) reduces unseen 16D latent GP probe median permeability error by **`-21% / -27%`** (`3.11%/3.34% -> 2.45%/2.43%`) from NWJ alone, and **`-42% / -47%`** (`1.80%/1.76%`, $R^2=0.996$) with `MI+Sup`.
+   - Tabular `dataset_7000` ablation reveals a sharp dimensional capacity boundary: NWJ cannot rescue an under-dimensional 2D bottleneck (`41.5% -> 46.9%`), but cuts 4D decoder error by **`-35% / -30%`** (`23.2%/20.7% -> 15.05%/14.54%`).
+2. **Module B — Pure-PyTorch `DeepKernelGP` + `TuRBO-1 / TuRBO-3` Unit-Cell Inverse Design (`tomas/turbo_bo.py`, `scripts/24_turbo_unit_cell_inverse_design.py`)**
+   - Across 10 unseen cross-topology targets (96 exact $150\times 150$ FEA calls each, zero snapping), **`TuRBO-1 + UCB + ARD-RBF`** achieves **`4.8×` lower objective MSE** and **`3.4×` lower permeability median error (`2.43%` vs `8.30%`)** than Global-BO, reaching `100%` tight convergence.
+   - Ablation insight: on an already neural-embedded MI-SDF-VAE latent space at small local $N \le 96$, lean **ARD-RBF GP beats over-parameterized DKL-GP** (`Mean y = 0.00149` vs `0.00248`).
+   - Constrained cross-topology discovery (`Gamma >= 1.35, v_s <= 0.30`): **0/600** smooth super-shapes satisfy this constraint, while `TuRBO-1 + MI-SDF-VAE` discovers slotted twin hydrofoils at $\Gamma=1.392, v_s=0.176, \mathrm{tr}(C)=0.0243$.
+3. **Module C — Residual `DKL-GP` Calibration, `TuRBO-AL` & Trust-Region Adjoint (`tomas/geom_resnet_surrogate.py`, `tomas/geom_optimizer.py`, `scripts/25_trust_region_adjoint_and_al.py`)**
+   - `Combined_DKL_Plus_Ens` fixes raw 5-ensemble overconfidence (`90%` CI coverage **`47.6% -> 95.8%`**) while preserving rank ordering (`Spearman = 0.27–0.29`).
+   - On fair terminal-$\alpha$ 4-way ablations, online TR-Adjoint FEA healing (`C2`, 96 cells) simultaneously lowers true $J$, raises $\Gamma$, and cuts $C_{00}$/Frob P90 errors on both `Diffuser Gamma=80` and `Bifurcated Gamma=70`; adding the differentiable printability barrier (`C3`) cuts unprintable cells by **`4×`** on Bifurcated (`33.2% -> 8.2%`, `235/256` printable) and lowers tensor Frob P90 to **`1.75%`**.
+4. **Module D — Hybrid Stage-1 Adjoint + Stage-2 Black-Box `TuRBO` Full-Scale Explicit Stokes Refinement (`tomas/hybrid_fullscale_turbo.py`, `scripts/26_hybrid_adjoint_turbo_fullscale.py`)**
+   - Reuses a single MKL PARDISO symbolic analysis (`phase=11` once, `phase=23` ~`0.53–0.70s` per $300\times 300 / 256\times 256$ explicit Stokes solve) in a 16D flow-aligned spatial perturbation basis centered at Stage-1 (`w=0`).
+   - Under strict zero-cheating triple-Pareto constraints ($\Gamma_{fs} \ge \Gamma_{D0}$, $\text{Printable} \ge \text{Printable}_{D0}$, 80 explicit evals, ~28–38s):
+     - **Diffuser ($\Gamma=60$, $300\times 300$)**: `D3 Hybrid TuRBO-1` cuts real explicit pumping power **`-19.2%`** (`645.0 -> 521.0`) while raising $\Gamma_{fs}$ (`57.19 -> 58.15`, `+0.96`) and preserving `83.6%` printability (`Sobol`: `0.0%`, `Global-BO`: `-12.9%`, `TuRBO-3`: `-8.7%`).
+     - **Diffuser ($\Gamma=80$, $300\times 300$)**: Flow-aligned jet-clearing seed immediately cuts real explicit power **`-14.6%`** (`2816.7 -> 2404.2`, `Gamma=75.93`, `98.7%` printable) in 1 evaluation, while all 4 Stage-2 searchers saturate at the dense-packing geometric wall (`fluid_vf=0.59`).
+     - **Bifurcated ($\Gamma=70$, $256\times 256$)**: `D3 Hybrid TuRBO-1` cuts real explicit power **`-25.6%`** (`323.9 -> 241.1`) while raising both $\Gamma_{fs}$ (`70.57 -> 72.39`, `+1.82`) and printability (`67.2% -> 70.7%`, `+3.5%`), outperforming `Sobol` (`0.0%`), `Global-BO` (`-19.5%`), and `TuRBO-3` (`-23.7%`, `Gamma=80.26`, `77.0%` printable).
+
+![Module A Cross-Topology MI-SDF-VAE Ablation](figures/fig_module_a_mi_sdf_vae_ablation.png)
+![Module B TuRBO Unit-Cell Inverse Ablation](figures/fig_module_b_turbo_ablation.png)
+![Module C TR-Adjoint Ablation](figures/fig_module_c_tr_adjoint_ablation.png)
+![Module D Hybrid Full-Scale Explicit Stokes Ablation](figures/fig_module_d_hybrid_fullscale_ablation.png)
+![Module D Explicit Stokes Flow Before vs After](figures/fig_module_d_explicit_fields_before_after.png)
+
+---
+
 ## Repository Structure
 
 ```text
@@ -61,9 +91,13 @@ TOMAS_GeomResNet/
 │   ├── enhanced_surrogate.py               # On-manifold calibrated 2D VAE (Calibrated2DVAE)
 │   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble (v1/v2)
 │   ├── optimizer.py                        # Latent-space multiscale topology optimization engine
-│   ├── geom_optimizer.py                   # Direct geometry optimizer (smooth_m2, smooth_low_m, full_6d)
+│   ├── geom_optimizer.py                   # Direct geometry optimizer (smooth_m2, smooth_low_m, full_6d + TR/LCB/Fab)
+│   ├── multi_topology.py                   # 5-family heterogeneous analytical 2D SDF generator & physics metrics
+│   ├── mi_vae.py                           # Unbiased NWJ Mutual Information estimator, MI-SDF-VAE & MI-Param-VAE
+│   ├── turbo_bo.py                         # Pure-PyTorch float64 DeepKernelGP, TuRBO-1/3 & TuRBO-AL engine
+│   ├── hybrid_fullscale_turbo.py           # Fast reusable PARDISO explicit Stokes solver & 16D flow-aligned TuRBO
 │   └── plotting.py                         # Vectorized PolyCollection multiscale visualization helpers
-├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 12)
+├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 12, 23 -> 26)
 │   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes
 │   ├── 02_train_vae_and_eval.py            # Train baseline 2D VAE & Table 1 audit
 │   ├── 03_exp_ideal_microstructure.py      # Sec 3.1 ideal microstructure search
@@ -75,7 +109,11 @@ TOMAS_GeomResNet/
 │   ├── 09_train_enhanced_surrogate.py      # On-manifold calibration of 2D VAE
 │   ├── 10_rerun_benchmarks_enhanced.py     # Enhanced 2D VAE benchmark re-audits
 │   ├── 11_geom_resnet_opt_benchmarks.py    # Zero-bottleneck Geom-ResNet v1 benchmarks
-│   └── 12_active_learning_and_smooth_low_m.py # Active learning (v2-AL) & 3-head smooth_low_m suite
+│   ├── 12_active_learning_and_smooth_low_m.py # Active learning (v2-AL) & 3-head smooth_low_m suite
+│   ├── 23_mi_sdf_vae_cross_topology.py     # Module A: 5-family MI-SDF-VAE & tabular MI-VAE ablations
+│   ├── 24_turbo_unit_cell_inverse_design.py # Module B: TuRBO-1/3 vs Global-BO unit-cell inverse & discovery ablations
+│   ├── 25_trust_region_adjoint_and_al.py   # Module C: DKL-GP calibration, TuRBO-AL & TR-Adjoint ablations
+│   └── 26_hybrid_adjoint_turbo_fullscale.py # Module D: Hybrid Stage-1 Adjoint + Stage-2 TuRBO explicit Stokes ablation
 ├── data/                                   # Compact homogenized datasets (*.npz, ~1.3 MB total)
 ├── results/                                # Complete JSON audit & benchmark records
 ├── figures/                                # Publication figures

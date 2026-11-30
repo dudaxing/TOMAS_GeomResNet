@@ -376,6 +376,8 @@ def train_geom_resnet_ensemble(
             torch.manual_seed(seed)
             np.random.seed(seed)
             sub = ens.models[m_idx]
+            for p in sub.parameters():
+                p.requires_grad_(True)
             sub.float()
             sub.train()
             opt = torch.optim.AdamW(sub.parameters(), lr=lr, weight_decay=1e-4)
@@ -443,3 +445,137 @@ def load_geom_resnet(path: str) -> GeomResNetEnsemble:
     ens.load_state_dict(ckpt["state_dict"])
     ens.eval()
     return ens
+
+
+class DKLCalibratedGeomSurrogate(nn.Module):
+    """Residual Deep-Kernel GP (DKL-GP) uncertainty & bias wrapper around GeomResNetEnsemble.
+
+    Inspired by Tian et al. (2024) Section 2.1: fits two float64 ARD-RBF/DKL Gaussian Processes
+    over 12 compact differentiable physics invariants from DifferentiableGeometryLayer to predict
+    the residual error (log10 C_true - log10 C_ens) and calibrated OOD epistemic standard deviation.
+    100% differentiable in PyTorch float64 and drop-in compatible with GeomResNetEnsemble!
+    """
+
+    # Indices of 12 compact scale-free physical invariants inside v2's 168-dim feature vector
+    # (128 radial + [0:area, 1:log_area, 2:fvf, 3:log_fvf, 4:perim, 5:log_perim, 6:kc, 7:log_kc,
+    #  8:xspan, 9:yspan, 10:log_xspan, 11:log_yspan, 12:log_xy, 13:gapx, 14:gapy, 15:log_gapx,
+    #  16:log_gapy, 17:gapx3, 18:gapy3, 19:log_slitx, 20:log_slity, ..., 30:c2, 31:c4, 33:m_feat, 36:ab_ratio_log])
+    INVARIANT_IDX_V2 = [129, 131, 133, 135, 143, 144, 147, 148, 158, 159, 161, 164]
+
+    def __init__(self, ens: GeomResNetEnsemble, use_dkl: bool = True):
+        super().__init__()
+        from .turbo_bo import DeepKernelGP
+
+        self.ens = ens
+        self.geom = ens.geom
+        self.use_dkl = use_dkl
+        self.inv_dim = len(self.INVARIANT_IDX_V2)
+        self.gp_c00 = DeepKernelGP(self.inv_dim, use_dkl=use_dkl, dkl_out_dim=8, dkl_hidden=48)
+        self.gp_c11 = DeepKernelGP(self.inv_dim, use_dkl=use_dkl, dkl_out_dim=8, dkl_hidden=48)
+        self.register_buffer("inv_mean", torch.zeros((1, self.inv_dim), dtype=torch.float64))
+        self.register_buffer("inv_std", torch.ones((1, self.inv_dim), dtype=torch.float64))
+        self.register_buffer("std_scale", torch.ones((1, 2), dtype=torch.float64))
+        self._fitted = False
+
+    def _extract_invariants(self, feats: torch.Tensor) -> torch.Tensor:
+        if feats.shape[1] >= 168:
+            return feats[:, self.INVARIANT_IDX_V2]
+        # Fallback for v1 (83 dims)
+        return feats[:, 64 : 64 + self.inv_dim]
+
+    def fit_residual_gp(
+        self,
+        sp6_cal: np.ndarray,
+        c00_true: np.ndarray,
+        c11_true: np.ndarray,
+        max_landmarks: int = 420,
+        gp_steps: int = 80,
+        seed: int = 2026,
+    ) -> dict:
+        """Fit residual DKL-GPs on exact 150x150 FEA residuals and calibrate predictive variance."""
+        rng = np.random.default_rng(seed)
+        N = len(sp6_cal)
+        self.ens.eval()
+        with torch.no_grad():
+            t_sp = torch.tensor(sp6_cal, dtype=torch.float64)
+            feats, _, _ = self.ens.geom(
+                t_sp[:, 0], t_sp[:, 1], t_sp[:, 2], t_sp[:, 3], t_sp[:, 4], t_sp[:, 5], use_ste_round_m=True
+            )
+            logC_ens, std_ens = self.ens.predict_logC_from_feats(feats)
+            inv = self._extract_invariants(feats)
+
+        res_c00 = np.log10(np.maximum(c00_true, 1e-12)) - logC_ens[:, 0].numpy()
+        res_c11 = np.log10(np.maximum(c11_true, 1e-12)) - logC_ens[:, 1].numpy()
+
+        # Select diverse + high-residual landmarks (50% highest-residual + 50% stratified random)
+        if N > max_landmarks:
+            mag = np.maximum(np.abs(res_c00), np.abs(res_c11))
+            n_top = max_landmarks // 2
+            top_idx = np.argsort(mag)[-n_top:]
+            rem = np.setdiff1d(np.arange(N), top_idx)
+            rand_idx = rng.choice(rem, size=max_landmarks - n_top, replace=False)
+            idx = np.concatenate([top_idx, rand_idx])
+        else:
+            idx = np.arange(N)
+
+        inv_sub = inv[idx]
+        im = inv_sub.mean(dim=0, keepdim=True)
+        isd = torch.clamp(inv_sub.std(dim=0, keepdim=True), min=1e-6)
+        self.inv_mean.copy_(im)
+        self.inv_std.copy_(isd)
+        X_n = ((inv_sub - im) / isd).numpy()
+
+        nll0 = self.gp_c00.fit(X_n, res_c00[idx], steps=gp_steps, lr=0.04, reset_params=True)
+        nll1 = self.gp_c11.fit(X_n, res_c11[idx], steps=gp_steps, lr=0.04, reset_params=True)
+        self._fitted = True
+
+        # Calibrate uncertainty scale on remaining points (or all points) so E[(err/std)^2] ~ 1
+        val_idx = np.setdiff1d(np.arange(N), idx)
+        if len(val_idx) < 30:
+            val_idx = idx
+        with torch.no_grad():
+            Xv = (inv[val_idx] - self.inv_mean) / self.inv_std
+            m0, s0 = self.gp_c00.predict(Xv)
+            m1, s1 = self.gp_c11.predict(Xv)
+            e0 = np.abs(res_c00[val_idx] - m0.numpy())
+            e1 = np.abs(res_c11[val_idx] - m1.numpy())
+            tot0 = np.sqrt(std_ens[val_idx, 0].numpy() ** 2 + s0.numpy() ** 2 + 1e-10)
+            tot1 = np.sqrt(std_ens[val_idx, 1].numpy() ** 2 + s1.numpy() ** 2 + 1e-10)
+            sc0 = float(np.clip(np.sqrt(np.mean((e0 / tot0) ** 2)), 0.5, 4.0))
+            sc1 = float(np.clip(np.sqrt(np.mean((e1 / tot1) ** 2)), 0.5, 4.0))
+            self.std_scale.copy_(torch.tensor([[sc0, sc1]], dtype=torch.float64))
+
+        return {"n_landmarks": int(len(idx)), "nll_c00": nll0, "nll_c11": nll1, "std_scale": [sc0, sc1]}
+
+    def forward(
+        self,
+        a: torch.Tensor,
+        b: torch.Tensor,
+        m: torch.Tensor,
+        n1: torch.Tensor,
+        n2: torch.Tensor,
+        n3: torch.Tensor,
+        use_ste_round_m: bool = True,
+        apply_mean_correction: bool = True,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Drop-in replacement for GeomResNetEnsemble.forward returning calibrated (C00, C11, area, perim, total_std)."""
+        feats, area, perim = self.ens.geom(a, b, m, n1, n2, n3, use_ste_round_m=use_ste_round_m)
+        logC_ens, std_ens = self.ens.predict_logC_from_feats(feats)
+        if self._fitted:
+            inv_n = (self._extract_invariants(feats) - self.inv_mean) / self.inv_std
+            mu0, s0 = self.gp_c00.predict(inv_n)
+            mu1, s1 = self.gp_c11.predict(inv_n)
+            if apply_mean_correction:
+                logC = logC_ens + torch.stack([mu0, mu1], dim=1)
+            else:
+                logC = logC_ens
+            gp_std = torch.stack([s0, s1], dim=1)
+            total_std = torch.sqrt(std_ens.pow(2) + gp_std.pow(2) + 1e-12) * self.std_scale
+        else:
+            logC = logC_ens
+            total_std = std_ens
+
+        logC = torch.clamp(logC, min=-6.0, max=0.5)
+        C00 = torch.pow(10.0, logC[:, 0])
+        C11 = torch.pow(10.0, logC[:, 1])
+        return C00, C11, area, perim, total_std
