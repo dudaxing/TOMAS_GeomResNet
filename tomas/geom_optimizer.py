@@ -150,10 +150,13 @@ class DirectOptConfig:
     lcb_kappa: float = 0.0
     min_solid_vf: Optional[float] = None
     min_solid_vf_weight: float = 0.0
+    bimodal_printability: bool = False
+    void_solid_vf: float = 0.004
     trust_region_anchor_sp6: Optional[np.ndarray] = None
     trust_region_radius: Optional[float] = None
     trust_region_weight: float = 0.0
     lock_hard_lobes_ce: float = 0.0
+    start_hard: bool = False
 
 
 def evaluate_direct_shape_net_at_points(
@@ -293,7 +296,7 @@ def run_direct_geom_optimization(
                 tau = max(0.05, 1.2 * (0.05 / 1.2) ** min(frac / 0.70, 1.0))
                 lobe_logits = aux["lobe_logits"]
                 w_soft = torch.softmax(lobe_logits / tau, dim=1)  # (B, 3)
-                if frac >= 0.70:
+                if cfg.start_hard or frac >= 0.70:
                     if cfg.lock_hard_lobes_ce > 0.0 and idx_lock is None:
                         idx_lock = torch.argmax(lobe_logits, dim=1).detach()
                     idx_hard = torch.argmax(lobe_logits, dim=1)
@@ -415,7 +418,17 @@ def run_direct_geom_optimization(
             if cfg.uncertainty_penalty_weight > 0.0:
                 total_loss = total_loss + cfg.uncertainty_penalty_weight * torch.mean(logC_std.pow(2))
             if cfg.min_solid_vf is not None and cfg.min_solid_vf_weight > 0.0:
-                total_loss = total_loss + cfg.min_solid_vf_weight * torch.mean(torch.relu(cfg.min_solid_vf - solid_vf).pow(2))
+                if cfg.bimodal_printability:
+                    # Double-well manufacturability barrier: 0 for clean open fluid (v_s <= void_vf)
+                    # AND 0 for printable pillars (v_s >= min_solid_vf); penalizes only unprintable slivers!
+                    v_lo = float(cfg.void_solid_vf)
+                    v_hi = float(cfg.min_solid_vf)
+                    half_span = max(0.5 * (v_hi - v_lo), 1e-4)
+                    # Normalized in [0, 1] peaking at midpoint, scaled to match relu(v_hi - v_s)^2 magnitude
+                    sliver = (torch.relu(solid_vf - v_lo) * torch.relu(v_hi - solid_vf)) / half_span
+                    total_loss = total_loss + cfg.min_solid_vf_weight * torch.mean(sliver.pow(2))
+                else:
+                    total_loss = total_loss + cfg.min_solid_vf_weight * torch.mean(torch.relu(cfg.min_solid_vf - solid_vf).pow(2))
             if tr_anchor_t is not None:
                 cur_n = torch.stack([
                     (a - 0.05) / 0.70, (b - 0.05) / 0.70,

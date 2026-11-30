@@ -412,6 +412,26 @@ def rotate_2d_diagonal_matrix(
     return rot_P_00, rot_P_11, rot_P_01
 
 
+def apply_subpixel_open_fluid_mask(
+    P_00: torch.Tensor,
+    P_11: torch.Tensor,
+    P_01: torch.Tensor,
+    solid_vf: Optional[torch.Tensor],
+    vf_cut: float = 0.008,
+    sharpness: float = 0.002,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Smooth differentiable open-fluid transition for sub-pixel/vanishing pins (v_s < vf_cut).
+
+    Under physical two-scale eps^2 scaling (eps << 1), tiny pillars (v_s < 0.01) vanish on the
+    explicit fine mesh, whereas unmasked 1/eps^2 Brinkman resistance over-predicts drag by 7-18x.
+    Multiplying P by sigmoid((v_s - vf_cut)/sharpness) restores exact physical open-fluid consistency.
+    """
+    if solid_vf is None or vf_cut <= 0.0:
+        return P_00, P_11, P_01
+    w_solid = torch.sigmoid((solid_vf - float(vf_cut)) / max(float(sharpness), 1e-5))
+    return P_00 * w_solid, P_11 * w_solid, P_01 * w_solid
+
+
 class _FastStokesSolveFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, rot_P_00, rot_P_11, rot_P_01, solver_obj):

@@ -25,7 +25,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
 
-REPO_ROOT = r"E:\Coding\thermalFluids\TOMAS\reproduction"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
 from tomas.homogenizer import homogenize_batch_parallel, FastFluidHomogenizer

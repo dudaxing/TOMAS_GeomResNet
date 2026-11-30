@@ -30,7 +30,7 @@ from matplotlib.gridspec import GridSpec
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 from pypardiso import PyPardisoSolver
 
-REPO_ROOT = r"E:\Coding\thermalFluids\TOMAS\reproduction"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
 from tomas import supershape as ss

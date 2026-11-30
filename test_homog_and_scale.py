@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 import numpy as np
@@ -7,8 +8,8 @@ from pypardiso import PyPardisoSolver, spsolve
 
 import types
 sys.modules["geopandas"] = types.ModuleType("geopandas")
-sys.path.insert(0, r"E:\Coding\thermalFluids\TOMAS\TOMAS-main\dataset")
-sys.path.insert(0, r"E:\Coding\thermalFluids\TOMAS\TOMAS-main\fluid_TO")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "TOMAS-main", "dataset"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "TOMAS-main", "fluid_TO"))
 
 import supershape as ss
 
@@ -316,7 +317,7 @@ if __name__ == "__main__":
     print(f"Fish shape: solid_vf={area:.6f} (paper ~0.25), norm_perim={perim_norm:.6f}, unit_cell_perim={2*perim_norm:.6f}")
 
     # Save for MATLAB verification
-    sio.savemat(r"E:\Coding\thermalFluids\TOMAS\reproduction\test_fish.mat", {"mstr_images": dens})
+    sio.savemat(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_fish.mat"), {"mstr_images": dens})
 
     t0 = time.time()
     hom = FastFluidHomogenizer(150, 150)

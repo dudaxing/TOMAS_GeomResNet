@@ -172,6 +172,7 @@ class FastNSFluidSolver:
         fixture_const: float = 1e15,
         cell_scale_eps: float = 1.0,
         char_len: Optional[float] = None,
+        use_su_stab: bool = False,
     ):
         self.mesh = mesh
         self.problem = problem
@@ -182,6 +183,8 @@ class FastNSFluidSolver:
         self.rho = float(self.reynolds * self.viscosity / (self.char_vel * self.char_len))
         self.fixture_const = float(fixture_const)
         self.cell_scale_eps = float(cell_scale_eps)
+        self.use_su_stab = bool(use_su_stab)
+        self.h_q2 = float(0.5 * np.sqrt(mesh.elem_dx * mesh.elem_dy))
         self.delta_sq = 1e-12
 
         dir_BC, fixed_dofs = build_boundary_conditions(mesh, problem, char_vel=char_vel)
@@ -317,14 +320,28 @@ class FastNSFluidSolver:
         # Elemental residual (nel, 18)
         Rx = rho_cur * np.einsum("g,ga,eg->ea", w, N, fx)
         Ry = rho_cur * np.einsum("g,ga,eg->ea", w, N, fy)
+        u_dot_dN = None
+        su_fac = None
+        if self.use_su_stab and rho_cur > 0.0:
+            # Mild Q2 Streamline-Upwind (SU) stabilization suppresses high-Re_h Galerkin oscillations
+            u_dot_dN = ug[:, :, None] * dNx[None, :, :] + vg[:, :, None] * dNy[None, :, :]
+            tau_g = 1.0 / np.sqrt(
+                (2.0 * spd / self.h_q2) ** 2 + (4.0 * self.viscosity / (max(rho_cur, 1e-6) * self.h_q2 * self.h_q2)) ** 2
+            )
+            su_fac = rho_cur * tau_g  # (nel, 9)
+            Rx = Rx + np.einsum("g,ega,eg->ea", w, u_dot_dN, su_fac * adv_x)
+            Ry = Ry + np.einsum("g,ega,eg->ea", w, u_dot_dN, su_fac * adv_y)
         R_nl = np.bincount(edof[:, 0::2].ravel(), weights=Rx.ravel(), minlength=self.mesh.num_total_dofs)
         R_nl += np.bincount(edof[:, 1::2].ravel(), weights=Ry.ravel(), minlength=self.mesh.num_total_dofs)
         if not need_jac:
             return R_nl, None
 
         # Exact elemental Newton Jacobian (nel, 18, 18):
-        u_dot_dN = ug[:, :, None] * dNx[None, :, :] + vg[:, :, None] * dNy[None, :, :]  # (nel, 9, 9)
+        if u_dot_dN is None:
+            u_dot_dN = ug[:, :, None] * dNx[None, :, :] + vg[:, :, None] * dNy[None, :, :]  # (nel, 9, 9)
         J_adv_diag = np.einsum("g,ga,egb->eab", w, N, u_dot_dN)
+        if self.use_su_stab and su_fac is not None:
+            J_adv_diag = J_adv_diag + np.einsum("g,eg,ega,egb->eab", w, tau_g, u_dot_dN, u_dot_dN)
 
         inv_spd = 1.0 / spd
         f_xx = bf_g * (spd + ug * ug * inv_spd)
