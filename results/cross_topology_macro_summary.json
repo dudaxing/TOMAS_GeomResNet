@@ -1,0 +1,74 @@
+{
+  "surrogate_audit_600": {
+    "n_test": 600,
+    "c00_med_err_pct": 0.5342364751571458,
+    "c00_p90_err_pct": 2.167690492860341,
+    "c11_med_err_pct": 0.5671900389687737,
+    "c11_p90_err_pct": 2.082193986025621,
+    "frob_med_err_pct": 0.6686620111232299,
+    "frob_p90_err_pct": 1.7827197912355746,
+    "vf_mae": 0.0004210837793577216,
+    "perim_mae": 0.004321261595966784,
+    "r2_log_c00": 0.9995325530167258,
+    "r2_log_c11": 0.9996120125972124,
+    "spd_violations": 0,
+    "fd_grad_rel_err": 3.4134884777751916e-08
+  },
+  "diffuser_stokes_g80": {
+    "audit_150": {
+      "true_Gamma": 67.54943807125092,
+      "true_fluid_vf": 0.8764833854635556,
+      "frob_med_err_pct": 7.567804594494357,
+      "frob_p90_err_pct": 10.744858876030783,
+      "printable_cells": 220,
+      "total_cells": 225,
+      "printable_pct": 97.77777777777777,
+      "topology_census": {
+        "MultiIsland_Slotted": 175,
+        "Slender_Foil_or_Cross": 7,
+        "Compact_Single": 26,
+        "HollowRing_Genus1": 17
+      },
+      "pred_J": 44.76540174583767,
+      "true_J": 45.0913979203103,
+      "rel_err_J_pct": 0.7229675492624091
+    },
+    "explicit_300": {
+      "J_fs": 1833.6010276423917,
+      "max_velocity": 4.173394595594852,
+      "raster_fluid_vf": 0.8799,
+      "solve_sec": 2.2182700634002686
+    },
+    "elapsed_sec": 47.548025608062744
+  },
+  "ns_hotspot_re150_cht": {
+    "audit_150": {
+      "true_Gamma": 46.16194276014964,
+      "true_fluid_vf": 0.8097649426592721,
+      "frob_med_err_pct": 5.474827503203566,
+      "frob_p90_err_pct": 14.53489352391678,
+      "printable_cells": 225,
+      "total_cells": 225,
+      "printable_pct": 100.0,
+      "topology_census": {
+        "Compact_Single": 225
+      },
+      "true_J_NS": 2640.198172086202,
+      "true_J_T": 0.0347490773592396,
+      "true_max_T_s": 0.049548651678975486,
+      "true_mean_T_s": 0.02904089795496799
+    },
+    "explicit_300": {
+      "J_fs": 2616.5631573735755,
+      "max_velocity": 3.875530355740514,
+      "raster_fluid_vf": 0.8116111111111111,
+      "solve_sec": 19.49230170249939,
+      "max_T_s": 0.05011635574067848,
+      "p12_T_s": 0.03743780853360269,
+      "mean_T_s": 0.029242013604991526,
+      "J_T_fs": 0.03497907005501934
+    },
+    "elapsed_sec": 74.79270052909851
+  },
+  "total_sec": 124.13132286071777
+}

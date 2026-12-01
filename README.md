@@ -163,6 +163,28 @@ Branched from `feat/eps-scaling-thermal`, this extension upgrades both hydrodyna
 
 ---
 
+## Next-Generation Extensions: Cross-Topology Macro Bridge, 3D Monolithic CHT & Unsteady NS Verification (`scripts/28–30`)
+
+1. **Complete TOMAS Isothermal Flagship Suite (`scripts/28_flagship_isothermal_tomas_benchmarks.py`)**:
+   - Benchmarks every classic Padhy et al. (2024) section (`Sec 3.1 – 3.7`) on `FlagshipThermalFluidEngine`, demonstrating Stage-2 `Hybrid TuRBO-1` explicit Stokes reductions of `-8.9%` (Square) and `-19.7%` (Hex-Global Eq-Pitch, `J_fs = 121.6` vs Square `262.6`) on Bifurcated $\Gamma=70$.
+2. **Stage-0 → Macro Cross-Topology Adjoint Bridge (`tomas/cross_topology_macro.py`, `scripts/29_cross_topology_macro_bridge.py`)**:
+   - Trains a **5-model float64 $D_4$-augmented guaranteed-SPD latent surrogate** (`MultiTopSDFLatentSurrogate`, 19,200 exact $D_4$ embeddings from `dataset_multitop_3000.npz`): **`C00` Med `0.53%`, `C11` Med `0.57%`, Frob Med `0.67%`, $R^2=0.99953/0.99961$, `0` SPD violations, FD grad err `3.41e-8`**.
+   - Adds a differentiable **on-manifold distance anchor** over all 2,400 real encoded latents to prevent off-manifold drift while preserving cross-topology freedom:
+     - **Diffuser ($\Gamma^*=80$)**: autonomously co-deploys **4 topological classes** (`175` Multi-Island Slotted Fins, `17` Genus-1 Hollow Rings, `7` Slender Foils/Crosses, `26` Compact Pillars) with `0.72%` macro $J$ audit error (`97.8%` printable).
+     - **High-$Re$ ($Re=150, Pe=80$) 3-Hotspot Chip Cooling**: **`100.0%` printable (`225/225`)**, `0.89%` explicit-vs-homogenized pumping-power gap (`J_fs = 2616.6` vs `2640.2`), and **`max T_s = 0.0501`** on ground-truth $300\times 300$ explicit NS+CHT!
+3. **Full 3D Monolithic CHT on Non-Uniform Stretched Meshes & 2D Implicit BDF2 Unsteady NS (`tomas/solver_3d.py`, `scripts/30_3d_cht_nonuniform_unsteady_ns.py`)**:
+   - **3D Stretched Monolithic CHT**: `NonUniformRectMesh3D` (`12x12 x [2_base + 5_wall-clustered_ch]`) + `Fast3DStokesBrinkmanSolver` + `Fast3DCHTSolver` with exact two-way PARDISO adjoint (FD grad errors `1.78e-8 ~ 2.40e-7`). Resolves true 3D parabolic channel profiles and vertical pin-stem conduction (`k_z = (1-v_s)k_f + v_s k_s`), achieving `-11.2%` peak junction cooling on 3D Square (`J_3D=203.0`) and `-4.0%` lower pumping power on 3D Hex-Global (`J_3D=194.8`).
+   - **Unsteady BDF2 Vortex-Shedding Verifier**: validates classic Von Kármán cylinder shedding at $Re_D=120$ (**`St = 0.250`**, `3.39%` $J$ oscillation) and confirms micro-pin-fin viscous confinement damps high-$Re$ ($Re=300$) wake instabilities cleanly (`0.002%` Square / `0.000%` Staggered Hex).
+4. **Precision & Robustness Refinements**:
+   - **Smooth Sparse-Fluid Brinkman Gating** (`sparse_fluid_brinkman_gate`, $g(v_s) = v_s^4 / (v_s^4 + v_{\text{cut}}^4)$): cuts sparse empty-channel error from `202.5% -> 0.61%` while preserving `>99.99%` drag on real pillars (FD grad err `1.18e-8 / 2.64e-8`).
+   - **Boundary-Clipped Periodic Hex Tiling** (`boundary_clip=True, wetted_only=True`): cuts explicit hexagonal wetted-perimeter mismatch from `-9.78%/-4.93%` to `+0.16%/-1.85%`.
+   - **Stage-2 18D Dissipation-Sensitivity Basis + Per-Cell Printability Floor**: unlocks strict triple-Pareto gains even after high-printability Stage-1.5 convergence.
+
+![Cross-Topology Macro Adjoint Bridge](figures/fig_cross_topology_macro_bridge.png)
+![3D Monolithic CHT & Unsteady BDF2 NS](figures/fig_3d_cht_and_unsteady_vortex.png)
+
+---
+
 ## Repository Structure
 
 ```text
@@ -170,9 +192,10 @@ TOMAS_GeomResNet/
 ├── tomas/                                  # Core Python package
 │   ├── supershape.py                       # Gielis super-shape + Square & 60° Hex periodic density projection
 │   ├── homogenizer.py                      # Exact MKL PARDISO 150x150 Stokes homogenizer (Square + 60° Hex)
-│   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman solver + ε² scaling + full SPD tensor adjoints
+│   ├── fluid_solver.py                     # Float64 Q2-Q1 Stokes-Brinkman + ε² scaling + sparse gating + SPD tensor adjoints
 │   ├── ns_fluid_solver.py                  # Nonlinear Q2-Q1 Navier-Stokes-Forchheimer solver + exact adjoint + 300x300 NS
 │   ├── thermal_solver.py                   # Differentiable 2-layer SUPG thermal solver (uniform & 3-hotspot p-norm) + 300x300 CHT
+│   ├── solver_3d.py                        # 3D non-uniform stretched monolithic CHT + exact adjoint + 2D BDF2 unsteady NS
 │   ├── vae_model.py                        # Baseline 10D -> 2D VAE (Padhy et al. 2024)
 │   ├── enhanced_surrogate.py               # On-manifold calibrated 2D VAE (Calibrated2DVAE)
 │   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble + DKL calibration
@@ -181,11 +204,12 @@ TOMAS_GeomResNet/
 │   ├── geom_optimizer.py                   # Direct geometry optimizer (Square + 4 Hex modes + ε² scaling + TR/LCB/Fab)
 │   ├── multi_topology.py                   # 5-family heterogeneous analytical 2D SDF generator & physics metrics
 │   ├── mi_vae.py                           # Unbiased NWJ Mutual Information estimator, MI-SDF-VAE & MI-Param-VAE
+│   ├── cross_topology_macro.py             # Stage-0 MI-SDF-VAE -> Differentiable Macro Adjoint + D4 SPD latent surrogate
 │   ├── turbo_bo.py                         # Pure-PyTorch float64 DeepKernelGP, TuRBO-1/3 & TuRBO-AL engine
-│   ├── hybrid_fullscale_turbo.py           # Fast reusable PARDISO explicit Stokes/CHT solvers & thermo-fluid TuRBO
+│   ├── hybrid_fullscale_turbo.py           # Fast reusable PARDISO explicit Stokes/CHT solvers & 18D/6D thermo-fluid TuRBO
 │   ├── flagship_engine.py                  # Unified 4-Stage Flagship Multiscale Thermal-Fluid Metamaterial Engine
-│   └── plotting.py                         # Vectorized Square & Staggered Hexagonal Voronoi visualization helpers
-├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 27)
+│   └── plotting.py                         # Vectorized Square & Boundary-Clipped Staggered Hexagonal Voronoi visualization
+├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 30)
 │   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes (Square)
 │   ├── 02_train_vae_and_eval.py            # Train baseline 2D VAE & Table 1 audit
 │   ├── 03_exp_ideal_microstructure.py      # Sec 3.1 ideal microstructure search
@@ -212,7 +236,10 @@ TOMAS_GeomResNet/
 │   ├── 24_turbo_unit_cell_inverse_design.py # Module B: TuRBO-1/3 vs Global-BO unit-cell inverse & discovery ablations
 │   ├── 25_trust_region_adjoint_and_al.py   # Module C: DKL-GP calibration, TuRBO-AL & TR-Adjoint ablations
 │   ├── 26_hybrid_adjoint_turbo_fullscale.py # Module D: Hybrid Stage-1 Adjoint + Stage-2 TuRBO explicit Stokes ablation
-│   └── 27_flagship_engine_e2e_benchmarks.py # Unified 4-Stage Flagship Thermal-Fluid Engine E2E Suite (Stokes + Re=150 NS-CHT)
+│   ├── 27_flagship_engine_e2e_benchmarks.py # Unified 4-Stage Flagship Thermal-Fluid Engine E2E Suite (Stokes + Re=150 NS-CHT)
+│   ├── 28_flagship_isothermal_tomas_benchmarks.py # Complete Padhy et al. (2024) Sec 3.1-3.7 Flagship Isothermal Suite
+│   ├── 29_cross_topology_macro_bridge.py   # Stage-0 MI-SDF-VAE -> Differentiable Macro Adjoint + 300x300 Explicit Bridge
+│   └── 30_3d_cht_nonuniform_unsteady_ns.py # Full 3D Stretched-Mesh Monolithic CHT Adjoint + 2D BDF2 Unsteady NS Verification
 ├── data/                                   # Compact homogenized datasets (*.npz)
 ├── results/                                # Complete JSON audit & benchmark records
 ├── figures/                                # Publication figures

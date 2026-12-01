@@ -45,6 +45,8 @@ class FastExplicitStokesSolver:
         char_vel: float = 1.0,
         zeta_solid: float = 1e7,
         clear_io_cols: bool = True,
+        centers_xy: Optional[np.ndarray] = None,
+        shape_scale_phys: Optional[float] = None,
     ):
         self.problem = problem
         self.macro_nelx = macro_nelx
@@ -58,10 +60,16 @@ class FastExplicitStokesSolver:
         self.char_vel = char_vel
         self.zeta_solid = zeta_solid
         self.clear_io_cols = clear_io_cols
+        self.centers_xy = None if centers_xy is None else np.asarray(centers_xy, dtype=np.float64)
+        self.shape_scale_phys = None if shape_scale_phys is None else float(shape_scale_phys)
 
         nx, ny, nel = self.nx, self.ny, self.nel
         dx = lx / nx
         dy = ly / ny
+        self.dx = dx
+        self.dy = dy
+        self.xc_1d = np.linspace(0.5 * dx, lx - 0.5 * dx, nx)
+        self.yc_1d = np.linspace(0.5 * dy, ly - 0.5 * dy, ny)
         ke, ke_brink, be, pe, _ = _element_mat_vec(dx / 2.0, dy / 2.0, 90.0)
         self.ke = ke
         self.ke_brink = ke_brink
@@ -187,29 +195,51 @@ class FastExplicitStokesSolver:
         perim_scale: float = 2.0,
         return_fields: bool = False,
     ) -> Dict:
-        """Rasterize explicit super-shape obstacles onto fine grid & solve full-scale Stokes via PARDISO."""
+        """Rasterize explicit super-shape obstacles (Square or Hex) onto fine grid & solve full-scale Stokes via PARDISO."""
         t0 = time.time()
-        mstr = ss.SuperShapes.from_6params(shape_params_6)
-        polys, _ = ss.super_shape_to_shapely_polygon(mstr, shape_rotation_rad=theta, prune_out_intersecting_shapes=False)
+        if self.centers_xy is not None and self.shape_scale_phys is not None:
+            polys, gamma_fs, fluid_vf_geom, areas = build_physical_polygons(
+                self.centers_xy, shape_params_6, theta, self.shape_scale_phys, self.lx, self.ly
+            )
+            printable_mask = areas >= 0.03
+            printable_frac = float(np.mean(printable_mask))
+            unprintable_shortfall = float(np.mean(np.maximum(0.0, 0.03 - areas) ** 2))
+            global_fluid = np.ones((self.ny, self.nx), dtype=np.uint8)
+            for poly in polys:
+                minx, miny, maxx, maxy = poly.bounds
+                ix0 = max(0, int(np.floor(minx / self.dx)) - 1)
+                ix1 = min(self.nx, int(np.ceil(maxx / self.dx)) + 1)
+                iy0 = max(0, int(np.floor(miny / self.dy)) - 1)
+                iy1 = min(self.ny, int(np.ceil(maxy / self.dy)) + 1)
+                if ix1 <= ix0 or iy1 <= iy0:
+                    continue
+                Xs, Ys = np.meshgrid(self.xc_1d[ix0:ix1], self.yc_1d[iy0:iy1])
+                inside = shapely.contains_xy(poly, Xs.ravel(), Ys.ravel()).reshape(Xs.shape)
+                global_fluid[iy0:iy1, ix0:ix1][inside] = 0
+            fluid_vf_out = float(fluid_vf_geom)
+        else:
+            mstr = ss.SuperShapes.from_6params(shape_params_6)
+            polys, _ = ss.super_shape_to_shapely_polygon(mstr, shape_rotation_rad=theta, prune_out_intersecting_shapes=False)
 
-        # Exact Shapely geometric metrics & manufacturability check!
-        areas = ss.compute_shapely_polygon_area(polys) / 4.0
-        perims = ss.compute_shapely_polygon_perimeter(polys) / 4.0
-        elem_dx = self.lx / self.macro_nelx
-        gamma_fs = float(np.sum(elem_dx * perim_scale * perims))
-        printable_mask = areas >= 0.03
-        printable_frac = float(np.mean(printable_mask))
-        unprintable_shortfall = float(np.mean(np.maximum(0.0, 0.03 - areas) ** 2))
+            # Exact Shapely geometric metrics & manufacturability check!
+            areas = ss.compute_shapely_polygon_area(polys) / 4.0
+            perims = ss.compute_shapely_polygon_perimeter(polys) / 4.0
+            elem_dx = self.lx / self.macro_nelx
+            gamma_fs = float(np.sum(elem_dx * perim_scale * perims))
+            printable_mask = areas >= 0.03
+            printable_frac = float(np.mean(printable_mask))
+            unprintable_shortfall = float(np.mean(np.maximum(0.0, 0.03 - areas) ** 2))
 
-        cell_imgs = ss.project_shapely_polygons_to_density(polys, self.sub_res, self.sub_res, flip_inside_out=True)
-        global_fluid = np.ones((self.ny, self.nx), dtype=np.uint8)
-        for elx in range(self.macro_nelx):
-            for ely in range(self.macro_nely):
-                el = ely + elx * self.macro_nely
-                global_fluid[
-                    ely * self.sub_res : (ely + 1) * self.sub_res,
-                    elx * self.sub_res : (elx + 1) * self.sub_res,
-                ] = cell_imgs[el].T
+            cell_imgs = ss.project_shapely_polygons_to_density(polys, self.sub_res, self.sub_res, flip_inside_out=True)
+            global_fluid = np.ones((self.ny, self.nx), dtype=np.uint8)
+            for elx in range(self.macro_nelx):
+                for ely in range(self.macro_nely):
+                    el = ely + elx * self.macro_nely
+                    global_fluid[
+                        ely * self.sub_res : (ely + 1) * self.sub_res,
+                        elx * self.sub_res : (elx + 1) * self.sub_res,
+                    ] = cell_imgs[el].T
+            fluid_vf_out = float(np.mean(1.0 - areas))
 
         if self.clear_io_cols:
             # Keep 1-pixel Dirichlet inlet/outlet strip fluid so obstacles never collide with BCs
@@ -243,7 +273,7 @@ class FastExplicitStokesSolver:
             "J_fs": J_fs,
             "max_velocity": float(np.max(umag)),
             "Gamma_fs": gamma_fs,
-            "fluid_vf": float(np.mean(1.0 - areas)),
+            "fluid_vf": fluid_vf_out,
             "printable_frac": printable_frac,
             "printable_count": int(np.sum(printable_mask)),
             "total_cells": int(len(areas)),
@@ -255,6 +285,8 @@ class FastExplicitStokesSolver:
             out["Y"] = self.Y_node
             out["U_mag"] = umag
             out["fluid_mask"] = global_fluid
+            # Per-element viscous + Brinkman dissipation density on fine grid (ny, nx) for Stage-2 sensitivity basis!
+            out["diss_density"] = (0.5 * (e_mu + zeta * e_br)).reshape((self.ny, self.nx), order="F")
         return out
 
     def close(self):
@@ -281,13 +313,19 @@ class SpatialPerturbationBasis:
         base_theta: np.ndarray,
         sym_x_axis: bool = True,
         base_umag: Optional[np.ndarray] = None,
+        centers_xy: Optional[np.ndarray] = None,
+        base_diss_density: Optional[np.ndarray] = None,
+        preserve_printability_floor: bool = False,
+        printability_floor_ab: float = 0.215,
     ):
         self.base_sp6 = base_sp6.copy()
         self.base_theta = base_theta.copy()
         self.sym_x_axis = sym_x_axis
-        self.dim = 16
+        self.preserve_printability_floor = bool(preserve_printability_floor)
+        self.printability_floor_ab = float(printability_floor_ab)
+        self.dim = 18 if base_diss_density is not None else 16
 
-        xy = mesh.elem_centers  # (nel, 2)
+        xy = mesh.elem_centers if centers_xy is None else np.asarray(centers_xy, dtype=np.float64)
         xn = 2.0 * (xy[:, 0] / mesh.length_x) - 1.0  # [-1, 1]
         yn = 2.0 * (xy[:, 1] / mesh.length_y) - 1.0  # [-1, 1]
         if sym_x_axis:
@@ -302,45 +340,78 @@ class SpatialPerturbationBasis:
 
         # Flow-aligned dead-zone vs high-speed jet indicator in [-1, +1]:
         # +1 in stagnant dead zones (grow surface area cheaply), -1 in high-speed jet (clear drag!)
+        def _field_to_cell_ranks(field_2d: np.ndarray, invert: bool = True) -> np.ndarray:
+            ny_f, nx_f = field_2d.shape
+            cell_val = np.zeros(len(xy), dtype=np.float64)
+            if centers_xy is None:
+                for elx in range(mesh.nelx):
+                    for ely in range(mesh.nely):
+                        el = ely + elx * mesh.nely
+                        y0 = int(round(ely * (ny_f - 1) / mesh.nely))
+                        y1 = max(y0 + 1, int(round((ely + 1) * (ny_f - 1) / mesh.nely)))
+                        x0 = int(round(elx * (nx_f - 1) / mesh.nelx))
+                        x1 = max(x0 + 1, int(round((elx + 1) * (nx_f - 1) / mesh.nelx)))
+                        cell_val[el] = float(np.mean(field_2d[y0:y1, x0:x1]))
+                ranks = np.argsort(np.argsort(cell_val)).astype(np.float64) / max(len(cell_val) - 1, 1)
+                mode = (1.0 - 2.0 * ranks) if invert else (2.0 * ranks - 1.0)
+                if sym_x_axis:
+                    m2d = mode.reshape((mesh.nely, mesh.nelx), order="F")
+                    m2d = 0.5 * (m2d + m2d[::-1, :])
+                    mode = m2d.reshape(-1, order="F")
+                return mode
+            rad_x = max(2, int(round(0.5 * (nx_f - 1) / mesh.nelx)))
+            rad_y = max(2, int(round(0.5 * (ny_f - 1) / mesh.nely)))
+            f_eff = 0.5 * (field_2d + field_2d[::-1, :]) if sym_x_axis else field_2d
+            for i, (cx, cy) in enumerate(xy):
+                ix = int(np.clip(round(cx / mesh.length_x * (nx_f - 1)), 0, nx_f - 1))
+                iy = int(np.clip(round(cy / mesh.length_y * (ny_f - 1)), 0, ny_f - 1))
+                cell_val[i] = float(np.mean(f_eff[max(0, iy - rad_y):min(ny_f, iy + rad_y + 1),
+                                                  max(0, ix - rad_x):min(nx_f, ix + rad_x + 1)]))
+            ranks = np.argsort(np.argsort(cell_val)).astype(np.float64) / max(len(cell_val) - 1, 1)
+            return (1.0 - 2.0 * ranks) if invert else (2.0 * ranks - 1.0)
+
         if base_umag is not None:
-            ny_f, nx_f = base_umag.shape
-            cell_spd = np.zeros(len(xy), dtype=np.float64)
-            for elx in range(mesh.nelx):
-                for ely in range(mesh.nely):
-                    el = ely + elx * mesh.nely
-                    y0 = int(round(ely * (ny_f - 1) / mesh.nely))
-                    y1 = max(y0 + 1, int(round((ely + 1) * (ny_f - 1) / mesh.nely)))
-                    x0 = int(round(elx * (nx_f - 1) / mesh.nelx))
-                    x1 = max(x0 + 1, int(round((elx + 1) * (nx_f - 1) / mesh.nelx)))
-                    cell_spd[el] = float(np.mean(base_umag[y0:y1, x0:x1]))
-            # Rank-normalize speed to [-1, +1] so +1 = slowest dead zones, -1 = fastest jet!
-            ranks = np.argsort(np.argsort(cell_spd)).astype(np.float64) / max(len(cell_spd) - 1, 1)
-            self.dead_zone_mode = 1.0 - 2.0 * ranks  # +1 dead zone, -1 fast jet
-            if sym_x_axis:
-                # Enforce exact symmetry across y-midline
-                dz2d = self.dead_zone_mode.reshape((mesh.nely, mesh.nelx), order="F")
-                dz2d = 0.5 * (dz2d + dz2d[::-1, :])
-                self.dead_zone_mode = dz2d.reshape(-1, order="F")
+            self.dead_zone_mode = _field_to_cell_ranks(base_umag, invert=True)
         else:
             self.dead_zone_mode = 2.0 * np.abs(yn) - 1.0
 
-        # Precompute base solid_vf indicator for printability lift
+        # Exact dissipation-sensitivity mode (w[16] shrinks highest-drag cells / grows lowest-drag cells,
+        # w[17] streamlines high-drag cells while keeping perimeter & area nearly invariant!)
+        if base_diss_density is not None:
+            self.diss_sens_mode = _field_to_cell_ranks(base_diss_density, invert=True)
+        else:
+            self.diss_sens_mode = None
+
+        # Precompute base solid_vf indicator and per-cell printable mask for printability protection
         m0 = ss.SuperShapes.from_6params(base_sp6)
         p0, _ = ss.super_shape_to_shapely_polygon(m0, prune_out_intersecting_shapes=False)
         self.base_vf = ss.compute_shapely_polygon_area(p0) / 4.0
+        self.base_printable_mask = self.base_vf >= 0.03
+        # Per-cell minimum sqrt(a*b) that preserves printability without shrinking printable cells below 0.03
+        self.base_ab_geo = np.sqrt(np.maximum(base_sp6[:, 0] * base_sp6[:, 1], 1e-8))
+        self.cell_print_ab_floor = np.where(
+            self.base_printable_mask,
+            self.base_ab_geo * np.sqrt(0.0305 / np.maximum(self.base_vf, 0.0305)),
+            0.0,
+        )
 
     def apply(self, w: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """Map w in [-1, 1]^16 -> (perturbed_sp6, perturbed_theta)."""
+        """Map w in [-1, 1]^dim -> (perturbed_sp6, perturbed_theta)."""
         sp6 = self.base_sp6.copy()
         th = self.base_theta.copy()
 
-        # 1. Spatial size scaling + Flow-aligned jet-clearing / dead-zone packing (+-35%)
+        # 1. Spatial size scaling + Flow-aligned jet-clearing + Dissipation-sensitivity redistribution
         s_field = 0.22 * (self.B4 @ w[0:4]) + 0.35 * w[15] * self.dead_zone_mode
+        if self.diss_sens_mode is not None and len(w) >= 17:
+            s_field = s_field + 0.38 * w[16] * self.diss_sens_mode
         scale = np.exp(np.clip(s_field, -0.60, 0.60))
 
-        # 2. Spatial streamlining / aspect ratio (+-30%)
+        # 2. Spatial streamlining / aspect ratio (+ dissipation-targeted streamlining!)
         eta = 0.30 * (self.B4 @ w[4:8])
-        aspect = np.exp(np.clip(eta, -0.50, 0.50))
+        if self.diss_sens_mode is not None and len(w) >= 18:
+            # High-drag cells (diss_sens_mode < 0) become more streamlined (larger aspect ratio!)
+            eta = eta - 0.35 * w[17] * self.diss_sens_mode
+        aspect = np.exp(np.clip(eta, -0.55, 0.55))
 
         sp6[:, 0] = np.clip(sp6[:, 0] * scale * aspect, 0.05, 0.85)
         sp6[:, 1] = np.clip(sp6[:, 1] * scale / aspect, 0.05, 0.85)
@@ -354,16 +425,22 @@ class SpatialPerturbationBasis:
         sp6[:, 4] = np.clip(sp6[:, 4] + 1.5 * w[13], 2.0, 8.0)
         sp6[:, 5] = np.clip(sp6[:, 5] + 1.5 * w[13], 2.0, 8.0)
 
-        # 5. Non-differentiable manufacturability lift (guarantees a*b >= floor_ab^2 even at high aspect ratio!)
+        # 5. Non-differentiable manufacturability lift & printable-cell protection:
+        #    When preserve_printability_floor=True, already-printable cells cannot silently drop below
+        #    v_s=0.03 during jet clearing, keeping the feasible cone wide even when P0 >= 85%!
+        floor_vec = np.zeros(len(sp6), dtype=np.float64)
+        if self.preserve_printability_floor:
+            floor_vec = np.maximum(floor_vec, self.cell_print_ab_floor)
         if w[14] > 0.0:
             floor_ab = 0.10 + 0.17 * w[14]  # up to 0.27 at w[14]=1.0
+            floor_vec = np.maximum(floor_vec, floor_ab)
+        if np.any(floor_vec > 0.0):
             ab_geo = np.sqrt(np.maximum(sp6[:, 0] * sp6[:, 1], 1e-8))
-            lift = np.maximum(1.0, floor_ab / ab_geo)
+            lift = np.maximum(1.0, floor_vec / ab_geo)
             sp6[:, 0] = np.clip(sp6[:, 0] * lift, 0.05, 0.85)
             sp6[:, 1] = np.clip(sp6[:, 1] * lift, 0.05, 0.85)
-            # If one semi-axis clipped at 0.85, compensate the other so a*b >= floor_ab^2 still holds!
-            sp6[:, 1] = np.clip(np.maximum(sp6[:, 1], (floor_ab ** 2) / np.maximum(sp6[:, 0], 0.05)), 0.05, 0.85)
-            sp6[:, 0] = np.clip(np.maximum(sp6[:, 0], (floor_ab ** 2) / np.maximum(sp6[:, 1], 0.05)), 0.05, 0.85)
+            sp6[:, 1] = np.clip(np.maximum(sp6[:, 1], (floor_vec ** 2) / np.maximum(sp6[:, 0], 0.05)), 0.05, 0.85)
+            sp6[:, 0] = np.clip(np.maximum(sp6[:, 0], (floor_vec ** 2) / np.maximum(sp6[:, 1], 0.05)), 0.05, 0.85)
 
         return sp6, th
 
@@ -409,9 +486,13 @@ def run_hybrid_fullscale_refinement(
     #   0: w=0 (exact Stage-1/1.5 Adjoint!)
     #   1: flow-aligned jet-clearing / dead-zone packing
     #   2: jet-clearing + printability lift (maintains high S1.5 printability while opening jet!)
-    w_init = np.zeros((3, basis.dim), dtype=np.float64)
+    #   3 (when 18D diss_sens_mode active): dissipation-sensitivity redistribution + high-drag streamlining!
+    n_seeds = 4 if basis.dim >= 18 else 3
+    w_init = np.zeros((n_seeds, basis.dim), dtype=np.float64)
     w_init[1, 15] = 0.65; w_init[1, 0] = 0.08
     w_init[2, 15] = 0.75; w_init[2, 14] = 0.65; w_init[2, 0] = 0.08
+    if n_seeds >= 4:
+        w_init[3, 16] = 0.70; w_init[3, 17] = 0.55; w_init[3, 0] = 0.05
 
     # Compute exact composite objective at w=0 (Stage-1 Adjoint baseline) for apples-to-apples convergence plot
     base_obj = float(blackbox_obj(np.zeros((1, basis.dim), dtype=np.float64))[0])
@@ -440,9 +521,17 @@ def run_hybrid_fullscale_refinement(
 
 
 def build_lattice_centers_and_scale(
-    lattice_mode: str, n_sq: int = 15, lx: float = 2.0, ly: float = 2.0
+    lattice_mode: str,
+    n_sq: int = 15,
+    lx: float = 2.0,
+    ly: float = 2.0,
+    boundary_clip: bool = False,
 ) -> Tuple[np.ndarray, float, float]:
-    """Exact physical pillar centers & half-scale for Square (column-major) or Staggered Hexagonal arrays."""
+    """Exact physical pillar centers & half-scale for Square (column-major) or Staggered Hexagonal arrays.
+
+    Setting boundary_clip=True uses periodic wall-clipped hex half-pillars so the explicit domain
+    matches the exact continuous hexagonal area & wetted-perimeter density A_dom / A_cell.
+    """
     dx_sq = lx / n_sq
     if lattice_mode == "square":
         xs = np.linspace(0.5 * dx_sq, lx - 0.5 * dx_sq, n_sq)
@@ -453,7 +542,9 @@ def build_lattice_centers_and_scale(
     is_ep = lattice_mode.endswith("eq_pitch")
     pitch = dx_sq if is_ep else dx_sq * float(np.sqrt(2.0 / np.sqrt(3.0)))
     sc_phys = (0.5 * dx_sq * float(np.sqrt(np.sqrt(3.0) / 2.0))) if is_ep else (0.5 * dx_sq)
-    centers = generate_hex_lattice_centers(lx, ly, pitch=pitch, margin_frac=0.22, centered=True)
+    centers = generate_hex_lattice_centers(
+        lx, ly, pitch=pitch, margin_frac=0.22, centered=True, boundary_clip=boundary_clip
+    )
     return centers, sc_phys, pitch
 
 
@@ -464,9 +555,15 @@ def build_physical_polygons(
     shape_scale_phys: float,
     lx: float = 2.0,
     ly: float = 2.0,
+    wetted_only: bool = True,
 ) -> Tuple[list, float, float, np.ndarray]:
-    """Build clipped physical polygons in [0,lx]x[0,ly] and return (polys, Gamma_fs, fluid_vf, per_pillar_vf)."""
+    """Build clipped physical polygons in [0,lx]x[0,ly] and return (polys, Gamma_fs, fluid_vf, per_pillar_vf).
+
+    When wetted_only=True, boundary-clipped pillars count ONLY their interior fluid-solid wetted
+    boundary (excluding segments lying flush on the outer domain wall dOmega).
+    """
     dom = shapely.geometry.box(0.0, 0.0, lx, ly)
+    dom_bnd = dom.boundary
     mstr = ss.SuperShapes.from_6params(sp6)
     base_polys, _ = ss.super_shape_to_shapely_polygon(
         mstr, shape_rotation_rad=theta, prune_out_intersecting_shapes=False
@@ -479,10 +576,13 @@ def build_physical_polygons(
         p = shp_scale(base_polys[i], xfact=shape_scale_phys, yfact=shape_scale_phys, origin=(0.0, 0.0))
         p = shp_translate(p, xoff=cx, yoff=cy)
         p = p.intersection(dom)
-        if not p.is_empty:
+        if not p.is_empty and p.area > 1e-12:
             phys_polys.append(p)
             tot_area += p.area
-            tot_perim += p.length
+            if wetted_only:
+                tot_perim += p.boundary.difference(dom_bnd).length
+            else:
+                tot_perim += p.length
     return phys_polys, float(tot_perim), float(1.0 - tot_area / (lx * ly)), unit_vf
 
 

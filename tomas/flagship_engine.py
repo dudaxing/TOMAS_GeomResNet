@@ -115,9 +115,16 @@ class FlagshipConfig:
     sym_x_axis: Optional[bool] = None           # Auto: True for isothermal Diffuser, False for Bifurcated & 3-hotspot CHT
 
     # Isothermal Stokes targets
+    constraint_type: ConstraintType = ConstraintType.PERIMETER
+    desired_vol_frac: float = 0.75
     desired_perimeter: float = 70.0
+    alpha0: float = 1.0
     del_alpha: float = 0.12
+    max_radius: Optional[float] = None
+    min_radius: Optional[float] = None
+    init_state_dict: Optional[dict] = None
     cell_scale_eps: Optional[float] = None      # None -> 1.0 (isothermal classic) or 2/nelx (ns_hotspot_cht)
+    sparse_gate_vs: Optional[float] = None      # None -> auto 0.005 for physical eps<0.5, disabled for eps=1.0 classic
 
     # High-Re Navier-Stokes + 3-Hotspot CHT parameters
     reynolds: float = 150.0
@@ -141,6 +148,7 @@ class FlagshipConfig:
     lcb_kappa: float = 0.0
     min_solid_vf: float = 0.034
     min_solid_vf_weight: float = 250.0          # 250.0 for isothermal J-scale, ~12.0 for log-scaled NS-CHT!
+    hex_printability_boost: float = 1.6         # Extra printability barrier multiplier for dense staggered Hex lattices
     tr_polish_epochs: int = 81
     tr_polish_lr: float = 1.4e-3
 
@@ -152,6 +160,14 @@ class FlagshipConfig:
     stage2_cht_res: int = 240                   # Explicit NS-CHT fast TuRBO mesh (240x240)
     verify_stage2_at_300: bool = True           # Ground-truth 300x300 final NS-CHT cross-verification!
     stage2_seed: int = 2026
+    hex_boundary_clip: bool = True              # Use area-consistent periodic boundary-clipped hex tiling in explicit solves
+    stage2_use_diss_basis: bool = True          # Enable 18D dissipation-sensitivity Stage-2 basis
+    stage2_preserve_print_floor: bool = True    # Protect printable cells from dropping below v_s=0.03 during Stage-2 search
+
+    def resolve_sparse_gate(self, eps_c: float) -> Optional[float]:
+        if self.sparse_gate_vs is not None:
+            return None if self.sparse_gate_vs <= 0.0 else float(self.sparse_gate_vs)
+        return 0.005 if eps_c < 0.5 else None
 
     def resolve_sym_x(self) -> bool:
         if self.sym_x_axis is not None:
@@ -291,6 +307,39 @@ class FlagshipThermalFluidEngine:
             "elapsed_sec": res["elapsed_sec"],
         }
 
+    def stage1_cross_topology_macro(self, cfg: FlagshipConfig, latent_surr_path: Optional[str] = None) -> Dict:
+        """Cross-Topology Stage-0 -> Stage-1 Macro Adjoint using 5-Family MI-SDF-VAE + SPD Latent Surrogate."""
+        from .cross_topology_macro import (
+            load_pretrained_mi_sdf_vae,
+            load_multitop_latent_surrogate,
+            run_cross_topology_macro_optimization,
+        )
+
+        vae = load_pretrained_mi_sdf_vae(self.data_dir)
+        s_path = latent_surr_path or os.path.join(self.data_dir, "multitop_latent_spd_surrogate.pt")
+        surr = load_multitop_latent_surrogate(s_path)
+        return run_cross_topology_macro_optimization(
+            vae=vae,
+            latent_surr=surr,
+            physics_mode=cfg.physics_mode,
+            problem=cfg.problem,
+            nelx=cfg.nelx,
+            nely=cfg.nely,
+            lx=cfg.lx,
+            ly=cfg.ly,
+            desired_perimeter=cfg.desired_perimeter,
+            reynolds=cfg.reynolds,
+            peclet=cfg.peclet,
+            k_base_tb=cfg.k_base_tb,
+            w_T=cfg.w_T,
+            c_F=cfg.c_F,
+            h_lat=cfg.h_lat,
+            num_epochs=cfg.stage1_epochs,
+            lr=cfg.stage1_lr,
+            nn_seed=cfg.nn_seed,
+            num_workers=self.num_workers,
+        )
+
     # =========================================================================
     # INTERNAL HELPERS: Exact 150x150 Audits & Coupled NS-Hotspot Adjoint Loop
     # =========================================================================
@@ -305,7 +354,7 @@ class FlagshipThermalFluidEngine:
             imgs = ss.project_shapely_polygons_to_density(polys, nelx=150, nely=150, flip_inside_out=True)
             c00, c11, c01, _ = homogenize_batch_parallel(
                 imgs, nelx=150, nely=150, lx=1.0, ly=1.0, phi=90.0, exact_integral=False,
-                num_workers=self.num_workers, threads_per_worker=1, mtype=-2, chunk_size=12,
+                num_workers=self.num_workers, threads_per_worker=1, mtype=-2, chunk_size=max(12, N // 32),
             )
             return c00, c11, c01, true_vf, true_per
         rot = theta if lattice_mode.startswith("hex_global") else np.zeros(N, dtype=np.float64)
@@ -318,7 +367,7 @@ class FlagshipThermalFluidEngine:
         )
         c00, c11, c01, _ = homogenize_batch_parallel(
             imgs, nelx=150, nely=150, lx=lx_h, ly=ly_h, phi=60.0, exact_integral=True,
-            num_workers=self.num_workers, threads_per_worker=1, mtype=-2, chunk_size=12,
+            num_workers=self.num_workers, threads_per_worker=1, mtype=-2, chunk_size=max(12, N // 32),
         )
         return c00, c11, c01, true_vf, true_per
 
@@ -337,13 +386,17 @@ class FlagshipThermalFluidEngine:
         c01_t = perm_scale * c01_raw
 
         with torch.no_grad():
+            vf_t = torch.tensor(true_vf, dtype=torch.float64)
+            sg_vs = cfg.resolve_sparse_gate(eps_c)
             if is_global:
                 J_t, _ = solver.solve_and_objective_tensor(
-                    torch.tensor(c00_t), torch.tensor(c11_t), torch.tensor(c01_t), cell_scale_eps=eps_c
+                    torch.tensor(c00_t), torch.tensor(c11_t), torch.tensor(c01_t),
+                    cell_scale_eps=eps_c, solid_vf=vf_t, sparse_gate_vs=sg_vs,
                 )
             else:
                 J_t, _ = solver.solve_and_objective(
-                    torch.tensor(c00_t), torch.tensor(c11_t), torch.tensor(th), cell_scale_eps=eps_c
+                    torch.tensor(c00_t), torch.tensor(c11_t), torch.tensor(th),
+                    cell_scale_eps=eps_c, solid_vf=vf_t, sparse_gate_vs=sg_vs,
                 )
             J_true = float(J_t.item())
 
@@ -665,22 +718,32 @@ class FlagshipThermalFluidEngine:
 
         if cfg.physics_mode == "isothermal_stokes":
             eps_c = 1.0 if cfg.cell_scale_eps is None else float(cfg.cell_scale_eps)
-            solver = FastFluidSolver(mesh, cfg.problem, cell_scale_eps=eps_c)
-            opt_cfg = DirectOptConfig(
+            sg_vs = cfg.resolve_sparse_gate(eps_c)
+            solver = FastFluidSolver(mesh, cfg.problem, cell_scale_eps=eps_c, sparse_gate_vs=sg_vs)
+            opt_kwargs = dict(
                 mode="smooth_low_m",
                 lattice_mode=cfg.lattice_mode,
                 num_epochs=cfg.stage1_epochs,
                 lr=cfg.stage1_lr,
-                alpha0=1.0,
+                alpha0=cfg.alpha0,
                 del_alpha=cfg.del_alpha,
-                constraint_type=ConstraintType.PERIMETER,
+                constraint_type=cfg.constraint_type,
+                desired_vol_frac=cfg.desired_vol_frac,
                 desired_perimeter=cfg.desired_perimeter,
                 sym_x_axis=cfg.resolve_sym_x(),
                 sym_y_axis=False,
                 nn_seed=cfg.nn_seed,
                 cell_scale_eps=eps_c,
+                sparse_gate_vs=sg_vs,
+                init_state_dict=cfg.init_state_dict,
+                re_init_j0_epoch=None if cfg.init_state_dict is not None else 20,
                 print_every=max(1, cfg.stage1_epochs - 1),
             )
+            if cfg.max_radius is not None:
+                opt_kwargs["max_radius"] = float(cfg.max_radius)
+            if cfg.min_radius is not None:
+                opt_kwargs["min_radius"] = float(cfg.min_radius)
+            opt_cfg = DirectOptConfig(**opt_kwargs)
             res = run_direct_geom_optimization(solver, base_surr, opt_cfg)
             audit = self.audit_isothermal_150x150(solver, res["final"], cfg)
             solver.close()
@@ -690,7 +753,10 @@ class FlagshipThermalFluidEngine:
 
         # Coupled High-Re Navier-Stokes-Forchheimer + 2-Layer SUPG 3-Hotspot CHT!
         eps_c = (cfg.lx / cfg.nelx) if cfg.cell_scale_eps is None else float(cfg.cell_scale_eps)
-        ns_solver = FastNSFluidSolver(mesh, cfg.problem, reynolds=cfg.reynolds, cell_scale_eps=eps_c)
+        sg_vs = cfg.resolve_sparse_gate(eps_c)
+        ns_solver = FastNSFluidSolver(
+            mesh, cfg.problem, reynolds=cfg.reynolds, cell_scale_eps=eps_c, sparse_gate_vs=sg_vs
+        )
         t_solver = FastThermalSolver(
             mesh, cfg.problem, peclet=cfg.peclet, k_base_tb=cfg.k_base_tb, q_base=make_multihotspot_flux
         )
@@ -751,9 +817,11 @@ class FlagshipThermalFluidEngine:
 
         if cfg.physics_mode == "isothermal_stokes":
             eps_c = 1.0 if cfg.cell_scale_eps is None else float(cfg.cell_scale_eps)
-            solver = FastFluidSolver(mesh, cfg.problem, cell_scale_eps=eps_c)
+            sg_vs = cfg.resolve_sparse_gate(eps_c)
+            solver = FastFluidSolver(mesh, cfg.problem, cell_scale_eps=eps_c, sparse_gate_vs=sg_vs)
             opt_cfg0: DirectOptConfig = copy.deepcopy(stage1_res["opt_cfg"])
             alpha_terminal = opt_cfg0.alpha0 + (opt_cfg0.num_epochs - 1) * opt_cfg0.del_alpha
+            fab_w = cfg.min_solid_vf_weight * (cfg.hex_printability_boost if cfg.lattice_mode.startswith("hex") else 1.0)
 
             for r in range(cfg.tr_outer_rounds):
                 fin = res_cur["final"]
@@ -812,11 +880,13 @@ class FlagshipThermalFluidEngine:
                 cfg_r.init_state_dict = res_cur["state_dict"]
                 cfg_r.lcb_kappa = cfg.lcb_kappa if cfg.use_lcb else 0.0
                 cfg_r.min_solid_vf = cfg.min_solid_vf
-                cfg_r.min_solid_vf_weight = cfg.min_solid_vf_weight
+                cfg_r.min_solid_vf_weight = fab_w
                 cfg_r.trust_region_anchor_sp6 = sp6_cur
                 cfg_r.trust_region_radius = tr_radius
                 cfg_r.trust_region_weight = 2.0
                 cfg_r.lock_hard_lobes_ce = 0.25
+                cfg_r.start_hard = True
+                cfg_r.re_init_j0_epoch = None
                 cfg_r.print_every = max(1, cfg.tr_polish_epochs - 1)
                 res_cur = run_direct_geom_optimization(solver, surr_cur, cfg_r)
 
@@ -831,7 +901,10 @@ class FlagshipThermalFluidEngine:
 
         # Coupled High-Re Navier-Stokes-Forchheimer + 3-Hotspot CHT Stage-1.5 Online TR-Adjoint!
         eps_c = (cfg.lx / cfg.nelx) if cfg.cell_scale_eps is None else float(cfg.cell_scale_eps)
-        ns_solver = FastNSFluidSolver(mesh, cfg.problem, reynolds=cfg.reynolds, cell_scale_eps=eps_c)
+        sg_vs = cfg.resolve_sparse_gate(eps_c)
+        ns_solver = FastNSFluidSolver(
+            mesh, cfg.problem, reynolds=cfg.reynolds, cell_scale_eps=eps_c, sparse_gate_vs=sg_vs
+        )
         t_solver = FastThermalSolver(
             mesh, cfg.problem, peclet=cfg.peclet, k_base_tb=cfg.k_base_tb, q_base=make_multihotspot_flux
         )
@@ -922,22 +995,47 @@ class FlagshipThermalFluidEngine:
         fin = prev_res["final"]
 
         if cfg.physics_mode == "isothermal_stokes":
-            base_sp6 = fin["shape_params_6"]
-            base_th = fin["theta"]
+            if cfg.lattice_mode == "square":
+                base_sp6 = fin["shape_params_6"]
+                base_th = fin["theta"]
+                centers = None
+                sc_phys = None
+            else:
+                centers, sc_phys, _ = build_lattice_centers_and_scale(
+                    cfg.lattice_mode, cfg.nelx, cfg.lx, cfg.ly, boundary_clip=cfg.hex_boundary_clip
+                )
+                eval_cfg = DirectOptConfig(
+                    mode="smooth_low_m", lattice_mode=cfg.lattice_mode,
+                    sym_x_axis=cfg.resolve_sym_x(), sym_y_axis=False, nn_seed=cfg.nn_seed,
+                )
+                base_sp6, base_th = evaluate_direct_shape_net_at_points(prev_res["state_dict"], mesh, eval_cfg, centers)
             fs_solver = FastExplicitStokesSolver(
-                cfg.problem, cfg.nelx, cfg.nely, sub_res=cfg.stage2_sub_res, lx=cfg.lx, ly=cfg.ly, clear_io_cols=True
+                cfg.problem, cfg.nelx, cfg.nely, sub_res=cfg.stage2_sub_res, lx=cfg.lx, ly=cfg.ly,
+                clear_io_cols=True, centers_xy=centers, shape_scale_phys=sc_phys,
             )
             d0 = fs_solver.solve_from_params(base_sp6, base_th, return_fields=True)
-            basis = SpatialPerturbationBasis(mesh, base_sp6, base_th, sym_x_axis=cfg.resolve_sym_x(), base_umag=d0["U_mag"])
+            basis = SpatialPerturbationBasis(
+                mesh, base_sp6, base_th,
+                sym_x_axis=cfg.resolve_sym_x(),
+                base_umag=d0["U_mag"],
+                centers_xy=centers,
+                base_diss_density=d0.get("diss_density") if cfg.stage2_use_diss_basis else None,
+                preserve_printability_floor=cfg.stage2_preserve_print_floor,
+            )
             res2 = run_hybrid_fullscale_refinement(
                 fs_solver, basis, desired_perimeter=cfg.desired_perimeter, mode=m_str, acq="ucb",
                 max_evals=cfg.stage2_max_evals, enforce_printability=True, seed=cfg.stage2_seed,
             )
             fs_solver.close()
+            if centers is not None:
+                res2["centers_xy"] = centers
+                res2["shape_scale_phys"] = sc_phys
             return res2
 
         # Coupled High-Re Explicit Navier-Stokes + 2-Layer 3-Hotspot CHT (Square OR Staggered Hexagonal!)
-        centers, sc_phys, _ = build_lattice_centers_and_scale(cfg.lattice_mode, cfg.nelx, cfg.lx, cfg.ly)
+        centers, sc_phys, _ = build_lattice_centers_and_scale(
+            cfg.lattice_mode, cfg.nelx, cfg.lx, cfg.ly, boundary_clip=cfg.hex_boundary_clip
+        )
         if cfg.lattice_mode == "square":
             base_sp6 = fin["shape_params_6"]
             base_th = fin["theta"]
@@ -1001,7 +1099,15 @@ class FlagshipThermalFluidEngine:
     # =========================================================================
     def run_pipeline(self, cfg: FlagshipConfig) -> Dict:
         t0 = time.time()
-        out = {"config": {k: (v.name if isinstance(v, FluidProblem) else v) for k, v in asdict(cfg).items()}}
+        cfg_ser = {}
+        for k, v in asdict(cfg).items():
+            if k == "init_state_dict":
+                cfg_ser[k] = v is not None
+            elif isinstance(v, (FluidProblem, ConstraintType)):
+                cfg_ser[k] = v.name
+            else:
+                cfg_ser[k] = v
+        out = {"config": cfg_ser}
         print(f"\n=== [Flagship Engine] {cfg.physics_mode} | {cfg.problem.name} | {cfg.lattice_mode} ===", flush=True)
 
         s1 = self.stage1_macro_adjoint(cfg)

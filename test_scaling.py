@@ -1,7 +1,8 @@
-import sys, types, time
+import os, sys, types, time
 sys.modules["geopandas"] = types.ModuleType("geopandas")
-sys.path.insert(0, r"E:\Coding\thermalFluids\TOMAS\TOMAS-main\dataset")
-sys.path.insert(0, r"E:\Coding\thermalFluids\TOMAS\TOMAS-main\fluid_TO")
+_WS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(_WS_ROOT, "TOMAS-main", "dataset"))
+sys.path.insert(0, os.path.join(_WS_ROOT, "TOMAS-main", "fluid_TO"))
 
 import numpy as np
 import scipy.sparse as sp

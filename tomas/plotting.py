@@ -118,43 +118,57 @@ def generate_hex_lattice_centers(
     pitch: float,
     margin_frac: float = 0.25,
     centered: bool = False,
+    boundary_clip: bool = False,
+    io_margin_frac: float = -0.45,
 ) -> np.ndarray:
     """Generate staggered equilateral hexagonal lattice cell centers inside [0, lx_dom] x [0, ly_dom].
 
     Row spacing dy_row = (sqrt(3)/2) * pitch; odd rows shift horizontally by +0.5 * pitch.
     When centered=True, rows and columns are centered symmetrically about (lx_dom/2, ly_dom/2)
     so mirror-symmetric domains (e.g. Diffuser) preserve exact y-symmetry and area density.
+    When boundary_clip=True, generates the full periodic bounding-box tiling (including wall-clipped
+    boundary half-pillars) so the clipped explicit domain matches exact continuous hexagonal area &
+    wetted-perimeter density A_dom / A_cell (< 1% discrepancy vs ~5-10% with margin_frac=0.22!).
     Returns centers of shape (M, 2).
     """
     dy_row = 0.5 * np.sqrt(3.0) * pitch
-    margin_x = margin_frac * pitch
-    margin_y = margin_frac * dy_row
+    if boundary_clip:
+        xmin_c = io_margin_frac * pitch
+        xmax_c = lx_dom - io_margin_frac * pitch
+        ymin_c = -0.45 * dy_row
+        ymax_c = ly_dom + 0.45 * dy_row
+    else:
+        xmin_c = margin_frac * pitch
+        xmax_c = lx_dom - margin_frac * pitch
+        ymin_c = margin_frac * dy_row
+        ymax_c = ly_dom - margin_frac * dy_row
+
     centers = []
     if centered:
         # Place rows symmetrically about y = 0.5 * ly_dom (middle row r=0 at y = 0.5*ly_dom)
-        max_r = int(np.ceil(0.5 * ly_dom / dy_row)) + 1
+        max_r = int(np.ceil(0.5 * ly_dom / dy_row)) + 2
         max_c = int(np.ceil(0.5 * lx_dom / pitch)) + 2
         for r in range(-max_r, max_r + 1):
             yc = 0.5 * ly_dom + r * dy_row
-            if yc < margin_y or yc > ly_dom - margin_y:
+            if yc < ymin_c or yc > ymax_c:
                 continue
             x_shift = 0.5 * pitch if (abs(r) % 2 == 1) else 0.0
             for c in range(-max_c, max_c + 1):
                 xc = 0.5 * lx_dom + c * pitch + x_shift
-                if xc < margin_x or xc > lx_dom - margin_x:
+                if xc < xmin_c or xc > xmax_c:
                     continue
                 centers.append((xc, yc))
     else:
-        n_rows = int(np.ceil(ly_dom / dy_row)) + 1
-        for r in range(n_rows):
+        n_rows = int(np.ceil(ly_dom / dy_row)) + 2
+        for r in range(-1, n_rows + 1):
             yc = (r + 0.5) * dy_row
-            if yc < margin_y or yc > ly_dom - margin_y:
+            if yc < ymin_c or yc > ymax_c:
                 continue
-            x_shift = 0.5 * pitch if (r % 2 == 1) else 0.0
+            x_shift = 0.5 * pitch if (abs(r) % 2 == 1) else 0.0
             n_cols = int(np.ceil(lx_dom / pitch)) + 2
-            for c in range(-1, n_cols):
+            for c in range(-1, n_cols + 1):
                 xc = (c + 0.5) * pitch + x_shift
-                if xc < margin_x or xc > lx_dom - margin_x:
+                if xc < xmin_c or xc > xmax_c:
                     continue
                 centers.append((xc, yc))
     return np.array(centers, dtype=np.float64)

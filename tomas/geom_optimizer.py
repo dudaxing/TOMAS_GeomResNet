@@ -146,6 +146,7 @@ class DirectOptConfig:
     init_state_dict: Optional[dict] = None
     # Physical two-scale Brinkman scaling & Module C Trust-Region/Uncertainty Protection (all backward compatible!)
     cell_scale_eps: Optional[float] = None  # None -> use solver.cell_scale_eps (default 1.0); e.g. elem_dx for physical scaling
+    sparse_gate_vs: Optional[float] = None  # None -> use solver.sparse_gate_vs; e.g. 0.005 for exact v_s -> 0 pure fluid recovery
     uncertainty_penalty_weight: float = 0.0
     lcb_kappa: float = 0.0
     min_solid_vf: Optional[float] = None
@@ -154,6 +155,7 @@ class DirectOptConfig:
     trust_region_radius: Optional[float] = None
     trust_region_weight: float = 0.0
     lock_hard_lobes_ce: float = 0.0
+    start_hard: bool = False
 
 
 def evaluate_direct_shape_net_at_points(
@@ -293,7 +295,7 @@ def run_direct_geom_optimization(
                 tau = max(0.05, 1.2 * (0.05 / 1.2) ** min(frac / 0.70, 1.0))
                 lobe_logits = aux["lobe_logits"]
                 w_soft = torch.softmax(lobe_logits / tau, dim=1)  # (B, 3)
-                if frac >= 0.70:
+                if cfg.start_hard or frac >= 0.70:
                     if cfg.lock_hard_lobes_ce > 0.0 and idx_lock is None:
                         idx_lock = torch.argmax(lobe_logits, dim=1).detach()
                     idx_hard = torch.argmax(lobe_logits, dim=1)
@@ -391,12 +393,17 @@ def run_direct_geom_optimization(
             elem_perim = mesh.elem_dx * cfg.perim_scale * perim_mult * norm_perim
 
             eps_c = solver.cell_scale_eps if cfg.cell_scale_eps is None else float(cfg.cell_scale_eps)
+            sg_vs = solver.sparse_gate_vs if cfg.sparse_gate_vs is None else float(cfg.sparse_gate_vs)
             if is_global_tensor:
                 C01 = perm_scale * C01_raw
-                fluid_loss, S = solver.solve_and_objective_tensor(C00, C11, C01, cell_scale_eps=eps_c)
+                fluid_loss, S = solver.solve_and_objective_tensor(
+                    C00, C11, C01, cell_scale_eps=eps_c, solid_vf=solid_vf, sparse_gate_vs=sg_vs
+                )
             else:
                 C01 = None
-                fluid_loss, S = solver.solve_and_objective(C00, C11, theta, cell_scale_eps=eps_c)
+                fluid_loss, S = solver.solve_and_objective(
+                    C00, C11, theta, cell_scale_eps=eps_c, solid_vf=solid_vf, sparse_gate_vs=sg_vs
+                )
 
             if epoch == 0 or (cfg.re_init_j0_epoch is not None and epoch == cfg.re_init_j0_epoch):
                 J0 = fluid_loss.item()

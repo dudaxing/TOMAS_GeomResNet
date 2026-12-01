@@ -34,6 +34,7 @@ from .fluid_solver import (
     compute_fluid_matrices,
     build_boundary_conditions,
     rotate_2d_diagonal_matrix,
+    sparse_fluid_brinkman_gate,
 )
 from .homogenizer import _element_mat_vec
 from .thermal_solver import _q1_gauss_basis
@@ -172,6 +173,7 @@ class FastNSFluidSolver:
         fixture_const: float = 1e15,
         cell_scale_eps: float = 1.0,
         char_len: Optional[float] = None,
+        sparse_gate_vs: Optional[float] = None,
     ):
         self.mesh = mesh
         self.problem = problem
@@ -182,6 +184,7 @@ class FastNSFluidSolver:
         self.rho = float(self.reynolds * self.viscosity / (self.char_vel * self.char_len))
         self.fixture_const = float(fixture_const)
         self.cell_scale_eps = float(cell_scale_eps)
+        self.sparse_gate_vs = None if sparse_gate_vs is None else float(sparse_gate_vs)
         self.delta_sq = 1e-12
 
         dir_BC, fixed_dofs = build_boundary_conditions(mesh, problem, char_vel=char_vel)
@@ -466,16 +469,19 @@ class FastNSFluidSolver:
         solid_vf: Optional[torch.Tensor] = None,
         c_F: float = 0.0,
         cell_scale_eps: Optional[float] = None,
+        sparse_gate_vs: Optional[float] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         eps_c = self.cell_scale_eps if cell_scale_eps is None else float(cell_scale_eps)
         inv_scale = self.viscosity / (eps_c * eps_c)
-        P_00 = inv_scale / C_00
-        P_11 = inv_scale / C_11
+        vs_cut = self.sparse_gate_vs if sparse_gate_vs is None else float(sparse_gate_vs)
+        gate = sparse_fluid_brinkman_gate(solid_vf, vs_cut=vs_cut) if (solid_vf is not None and vs_cut is not None and vs_cut > 0.0) else 1.0
+        P_00 = (inv_scale / C_00) * gate
+        P_11 = (inv_scale / C_11) * gate
         rot_P_00, rot_P_11, rot_P_01 = rotate_2d_diagonal_matrix(P_00, P_11, theta)
         if solid_vf is None or c_F == 0.0:
             beta_F = torch.zeros_like(C_00)
         else:
-            beta_F = compute_forchheimer_beta_torch(C_00, C_11, None, solid_vf, eps_c, c_F=c_F)
+            beta_F = compute_forchheimer_beta_torch(C_00, C_11, None, solid_vf, eps_c, c_F=c_F) * gate
 
         S = _FastNSSolveFn.apply(rot_P_00, rot_P_11, rot_P_01, beta_F, self)
         J = self._compute_dissipated_power(S, rot_P_00, rot_P_11, rot_P_01, beta_F)
@@ -489,17 +495,20 @@ class FastNSFluidSolver:
         solid_vf: Optional[torch.Tensor] = None,
         c_F: float = 0.0,
         cell_scale_eps: Optional[float] = None,
+        sparse_gate_vs: Optional[float] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         eps_c = self.cell_scale_eps if cell_scale_eps is None else float(cell_scale_eps)
         inv_scale = self.viscosity / (eps_c * eps_c)
+        vs_cut = self.sparse_gate_vs if sparse_gate_vs is None else float(sparse_gate_vs)
+        gate = sparse_fluid_brinkman_gate(solid_vf, vs_cut=vs_cut) if (solid_vf is not None and vs_cut is not None and vs_cut > 0.0) else 1.0
         det = torch.clamp(C_00 * C_11 - C_01 * C_01, min=1e-18)
-        P_00 = inv_scale * C_11 / det
-        P_11 = inv_scale * C_00 / det
-        P_01 = -inv_scale * C_01 / det
+        P_00 = (inv_scale * C_11 / det) * gate
+        P_11 = (inv_scale * C_00 / det) * gate
+        P_01 = (-inv_scale * C_01 / det) * gate
         if solid_vf is None or c_F == 0.0:
             beta_F = torch.zeros_like(C_00)
         else:
-            beta_F = compute_forchheimer_beta_torch(C_00, C_11, C_01, solid_vf, eps_c, c_F=c_F)
+            beta_F = compute_forchheimer_beta_torch(C_00, C_11, C_01, solid_vf, eps_c, c_F=c_F) * gate
 
         S = _FastNSSolveFn.apply(P_00, P_11, P_01, beta_F, self)
         J = self._compute_dissipated_power(S, P_00, P_11, P_01, beta_F)

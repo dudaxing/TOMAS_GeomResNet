@@ -31,7 +31,7 @@ import shapely
 from shapely.affinity import scale as shp_scale, translate as shp_translate
 from pypardiso import PyPardisoSolver
 
-REPO_ROOT = r"E:\Coding\thermalFluids\TOMAS\reproduction"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
 from tomas import supershape as ss

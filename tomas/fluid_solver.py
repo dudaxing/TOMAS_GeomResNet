@@ -412,6 +412,23 @@ def rotate_2d_diagonal_matrix(
     return rot_P_00, rot_P_11, rot_P_01
 
 
+def sparse_fluid_brinkman_gate(
+    solid_vf: torch.Tensor,
+    vs_cut: float = 0.005,
+    power: float = 4.0,
+) -> torch.Tensor:
+    """C^inf smooth Brinkman resistance gate g(v_s) = v_s^p / (v_s^p + v_cut^p).
+
+    Eliminates artificial permeability-clamp drag as solid_vf -> 0 (recovering exact pure
+    Stokes/NS fluid P -> 0 in empty regions), while preserving >= 99.92% of physical Brinkman
+    drag for all real/printable pillars (v_s >= 0.03 at vs_cut=0.005, power=4).
+    """
+    vs_pos = torch.clamp(solid_vf, min=0.0)
+    vp = torch.pow(vs_pos, power)
+    cp = float(vs_cut) ** power
+    return vp / (vp + cp)
+
+
 class _FastStokesSolveFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, rot_P_00, rot_P_11, rot_P_01, solver_obj):
@@ -461,6 +478,7 @@ class FastFluidSolver:
         viscosity: float = 1.0,
         fixture_const: float = 1e15,
         cell_scale_eps: float = 1.0,
+        sparse_gate_vs: Optional[float] = None,
     ):
         self.mesh = mesh
         self.problem = problem
@@ -468,6 +486,7 @@ class FastFluidSolver:
         self.viscosity = viscosity
         self.fixture_const = fixture_const
         self.cell_scale_eps = float(cell_scale_eps)
+        self.sparse_gate_vs = None if sparse_gate_vs is None else float(sparse_gate_vs)
 
         dir_BC, fixed_dofs = build_boundary_conditions(mesh, problem, char_vel=char_vel)
         self.dir_BC = dir_BC
@@ -583,21 +602,27 @@ class FastFluidSolver:
         C_11: torch.Tensor,
         theta: torch.Tensor,
         cell_scale_eps: Optional[float] = None,
+        solid_vf: Optional[torch.Tensor] = None,
+        sparse_gate_vs: Optional[float] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Solve Stokes-Brinkman FEA and return (dissipated_power, velocity_pressure_field).
 
         Physical two-scale Darcy-Brinkman scaling:
-            K_phys = eps^2 * C_unit  =>  P_phys = (mu / eps^2) * C_unit^{-1}
+            K_phys = eps^2 * C_unit  =>  P_phys = (mu / eps^2) * g_sparse(v_s) * C_unit^{-1}
             rot_P = R(theta) diag(P_00, P_11) R(theta)^T
             J = 0.5 * sum_e u_e^T (A_mu + rot_P_00 A_x + rot_P_11 A_y + rot_P_01 A_xy) u_e
 
         Setting cell_scale_eps = 1.0 (default) matches original TOMAS-main/fluid_TO/fluid_fe.py
         bit-for-bit; setting cell_scale_eps = elem_dx restores true physical micro-cell scaling.
+        When solid_vf and sparse_gate_vs (e.g. 0.005) are provided, Brinkman resistance vanishes
+        smoothly as v_s -> 0 so sparse/empty channels recover exact pure Stokes flow.
         """
         eps_c = self.cell_scale_eps if cell_scale_eps is None else float(cell_scale_eps)
         inv_scale = self.viscosity / (eps_c * eps_c)
-        P_00 = inv_scale / C_00
-        P_11 = inv_scale / C_11
+        vs_cut = self.sparse_gate_vs if sparse_gate_vs is None else float(sparse_gate_vs)
+        gate = sparse_fluid_brinkman_gate(solid_vf, vs_cut=vs_cut) if (solid_vf is not None and vs_cut is not None and vs_cut > 0.0) else 1.0
+        P_00 = (inv_scale / C_00) * gate
+        P_11 = (inv_scale / C_11) * gate
         rot_P_00, rot_P_11, rot_P_01 = rotate_2d_diagonal_matrix(P_00, P_11, theta)
 
         S = _FastStokesSolveFn.apply(rot_P_00, rot_P_11, rot_P_01, self)
@@ -617,21 +642,25 @@ class FastFluidSolver:
         C_11: torch.Tensor,
         C_01: torch.Tensor,
         cell_scale_eps: Optional[float] = None,
+        solid_vf: Optional[torch.Tensor] = None,
+        sparse_gate_vs: Optional[float] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Solve Stokes-Brinkman FEA directly for a general 2x2 symmetric positive-definite
         permeability tensor C = [[C_00, C_01], [C_01, C_11]] (e.g. globally fixed hexagonal lattice
-        with internal obstacle rotation).
+        with internal obstacle rotation or cross-topology SDF unit cells).
 
-        Computes exact analytical inverse P_phys = (mu / eps^2) * C^{-1}:
+        Computes exact analytical inverse P_phys = (mu / eps^2) * g_sparse(v_s) * C^{-1}:
             det = C_00 * C_11 - C_01^2
-            P_00 = inv_scale * C_11 / det,  P_11 = inv_scale * C_00 / det,  P_01 = -inv_scale * C_01 / det
+            P_00 = inv_scale * g * C_11 / det,  P_11 = inv_scale * g * C_00 / det,  P_01 = -inv_scale * g * C_01 / det
         """
         eps_c = self.cell_scale_eps if cell_scale_eps is None else float(cell_scale_eps)
         inv_scale = self.viscosity / (eps_c * eps_c)
+        vs_cut = self.sparse_gate_vs if sparse_gate_vs is None else float(sparse_gate_vs)
+        gate = sparse_fluid_brinkman_gate(solid_vf, vs_cut=vs_cut) if (solid_vf is not None and vs_cut is not None and vs_cut > 0.0) else 1.0
         det = torch.clamp(C_00 * C_11 - C_01 * C_01, min=1e-18)
-        P_00 = inv_scale * C_11 / det
-        P_11 = inv_scale * C_00 / det
-        P_01 = -inv_scale * C_01 / det
+        P_00 = (inv_scale * C_11 / det) * gate
+        P_11 = (inv_scale * C_00 / det) * gate
+        P_01 = (-inv_scale * C_01 / det) * gate
 
         S = _FastStokesSolveFn.apply(P_00, P_11, P_01, self)
 
