@@ -201,18 +201,21 @@ def main():
         json.dump(summary, f, indent=2)
     print(f"Saved {out_json}", flush=True)
 
-    # 6. Publication-quality figure
-    fig = plt.figure(figsize=(16, 9.2), dpi=180)
-    gs = GridSpec(2, 3, figure=fig, hspace=0.30, wspace=0.22)
+    # 6. Publication-quality figure (clean TOMAS blue/pink styling & generous spacing)
+    from matplotlib.colors import ListedColormap
+    cmap_tomas = ListedColormap(["#E07A7A", "#DAE8FC"])  # 0=solid pink, 1=fluid blue
+
+    fig = plt.figure(figsize=(18.2, 9.8), dpi=180)
+    gs = GridSpec(2, 3, figure=fig, hspace=0.35, wspace=0.40)
 
     # Row 1: Isothermal Diffuser Gamma=80
     ax0 = fig.add_subplot(gs[0, 0])
-    ax0.imshow(res_stokes["global_fluid"], origin="lower", extent=[0, 2, 0, 2], cmap="coolwarm", vmin=-0.2, vmax=1.2)
+    ax0.imshow(res_stokes["global_fluid"], origin="lower", extent=[0, 2, 0, 2], cmap=cmap_tomas, vmin=0, vmax=1, interpolation="nearest")
     ax0.set_title(
         f"(a) Cross-Topology Diffuser ($\\Gamma^*=80$)\n"
         f"True $J$={res_stokes['audit_150']['true_J']:.2f} | $\\Gamma$={res_stokes['audit_150']['true_Gamma']:.1f} | "
         f"Print={res_stokes['audit_150']['printable_pct']:.1f}%",
-        fontsize=9.5, fontweight="bold",
+        fontsize=9.8, fontweight="bold", pad=6,
     )
     ax0.set_aspect("equal"); ax0.set_xticks([]); ax0.set_yticks([])
 
@@ -221,11 +224,11 @@ def main():
     solid_rgba = np.zeros((*res_stokes["global_fluid"].shape, 4), dtype=np.float32)
     solid_rgba[res_stokes["global_fluid"] == 0] = [0.08, 0.10, 0.14, 0.90]
     ax1.imshow(solid_rgba, origin="lower", extent=[0, 2, 0, 2])
-    plt.colorbar(im1, ax=ax1, fraction=0.046, pad=0.03, label="$|u|$")
+    plt.colorbar(im1, ax=ax1, fraction=0.044, pad=0.03, label="$|u|$")
     ax1.set_title(
         f"(b) 300x300 Explicit Stokes $|u|$\n"
         f"$J_{{fs}}$={res_stokes['explicit_300']['J_fs']:.1f} | $\\max|u|$={res_stokes['explicit_300']['max_velocity']:.2f}",
-        fontsize=9.5, fontweight="bold",
+        fontsize=9.8, fontweight="bold", pad=6,
     )
     ax1.set_aspect("equal"); ax1.set_xticks([]); ax1.set_yticks([])
 
@@ -235,23 +238,28 @@ def main():
     x_pos = np.arange(len(cats))
     c_st = [res_stokes["audit_150"]["topology_census"].get(c, 0) for c in cats]
     c_ch = [res_cht["audit_150"]["topology_census"].get(c, 0) for c in cats]
-    ax2.bar(x_pos - 0.18, c_st, width=0.34, label="Diffuser Stokes ($\\Gamma=80$)", color="#2563eb")
-    ax2.bar(x_pos + 0.18, c_ch, width=0.34, label="Re=150 3-Hotspot CHT", color="#dc2626")
+    b1 = ax2.bar(x_pos - 0.18, c_st, width=0.34, label="Diffuser Stokes ($\\Gamma=80$)", color="#2563eb")
+    b2 = ax2.bar(x_pos + 0.18, c_ch, width=0.34, label="Re=150 3-Hotspot CHT", color="#dc2626")
+    for bar in list(b1) + list(b2):
+        h = bar.get_height()
+        if h > 0:
+            ax2.text(bar.get_x() + bar.get_width() / 2.0, h + 4, f"{int(h)}", ha="center", va="bottom", fontsize=8, fontweight="bold")
     ax2.set_xticks(x_pos)
-    ax2.set_xticklabels([c.replace("_", "\n") for c in cats], fontsize=8)
-    ax2.set_ylabel("Cell Count (of 225)")
-    ax2.set_title("(c) Autonomous Cross-Topology Census", fontsize=9.5, fontweight="bold")
-    ax2.legend(fontsize=8)
+    ax2.set_xticklabels([c.replace("_", "\n") for c in cats], fontsize=8.2)
+    ax2.set_ylim(0, 255)
+    ax2.set_ylabel("Cell Count (of 225)", fontsize=9)
+    ax2.set_title("(c) Autonomous Cross-Topology Census", fontsize=9.8, fontweight="bold", pad=6)
+    ax2.legend(fontsize=8.2, loc="upper right")
     ax2.grid(axis="y", alpha=0.3)
 
     # Row 2: Re=150 3-Hotspot NS+CHT
     ax3 = fig.add_subplot(gs[1, 0])
-    ax3.imshow(res_cht["global_fluid"], origin="lower", extent=[0, 2, 0, 2], cmap="coolwarm", vmin=-0.2, vmax=1.2)
+    ax3.imshow(res_cht["global_fluid"], origin="lower", extent=[0, 2, 0, 2], cmap=cmap_tomas, vmin=0, vmax=1, interpolation="nearest")
     ax3.set_title(
         f"(d) Cross-Topology 3-Hotspot Die ($Re=150$)\n"
         f"$\\Gamma$={res_cht['audit_150']['true_Gamma']:.1f} | fvf={res_cht['audit_150']['true_fluid_vf']:.3f} | "
         f"Print={res_cht['audit_150']['printable_pct']:.1f}%",
-        fontsize=9.5, fontweight="bold",
+        fontsize=9.8, fontweight="bold", pad=6,
     )
     ax3.set_aspect("equal"); ax3.set_xticks([]); ax3.set_yticks([])
 
@@ -260,30 +268,30 @@ def main():
     solid_rgba2 = np.zeros((*res_cht["global_fluid"].shape, 4), dtype=np.float32)
     solid_rgba2[res_cht["global_fluid"] == 0] = [0.08, 0.10, 0.14, 0.90]
     ax4.imshow(solid_rgba2, origin="lower", extent=[0, 2, 0, 2])
-    plt.colorbar(im4, ax=ax4, fraction=0.046, pad=0.03, label="$|u|$")
+    plt.colorbar(im4, ax=ax4, fraction=0.044, pad=0.03, label="$|u|$")
     ax4.set_title(
         f"(e) 300x300 Explicit NS ($Re=150$) $|u|$\n"
         f"$J_{{fs}}$={res_cht['explicit_300']['J_fs']:.1f} | $\\max|u|$={res_cht['explicit_300']['max_velocity']:.2f}",
-        fontsize=9.5, fontweight="bold",
+        fontsize=9.8, fontweight="bold", pad=6,
     )
     ax4.set_aspect("equal"); ax4.set_xticks([]); ax4.set_yticks([])
 
     ax5 = fig.add_subplot(gs[1, 2])
     im5 = ax5.imshow(res_cht["explicit_300"]["T_s"], origin="lower", extent=[0, 2, 0, 2], cmap="inferno")
-    plt.colorbar(im5, ax=ax5, fraction=0.046, pad=0.03, label="$T_s$")
+    plt.colorbar(im5, ax=ax5, fraction=0.044, pad=0.03, label="$T_s$")
     for hx, hy, lbl in [(0.65, 1.58, "H1"), (1.42, 0.42, "H2"), (1.35, 1.38, "H3")]:
-        ax5.plot(hx, hy, "c*", markersize=8, markeredgecolor="k", markeredgewidth=0.5)
-        ax5.text(hx + 0.05, hy + 0.04, lbl, color="cyan", fontsize=8, fontweight="bold")
+        ax5.plot(hx, hy, "c*", markersize=9, markeredgecolor="k", markeredgewidth=0.6)
+        ax5.text(hx + 0.06, hy + 0.04, lbl, color="cyan", fontsize=8.5, fontweight="bold")
     ax5.set_title(
         f"(f) 300x300 Explicit 2-Layer CHT $T_s$\n"
         f"$\\max T_s$={res_cht['explicit_300']['max_T_s']:.4f} | $\\bar{{T}}_s$={res_cht['explicit_300']['mean_T_s']:.4f}",
-        fontsize=9.5, fontweight="bold",
+        fontsize=9.8, fontweight="bold", pad=6,
     )
     ax5.set_aspect("equal"); ax5.set_xticks([]); ax5.set_yticks([])
 
     fig.suptitle(
         "Stage-0 MI-SDF-VAE to Macro Differentiable Adjoint Bridge (Zero-Snapping 5-Family Cross-Topology Multiscale Design)",
-        fontsize=12.5, fontweight="bold", y=0.98,
+        fontsize=13.0, fontweight="bold", y=0.985,
     )
     out_fig = os.path.join(fig_dir, "fig_cross_topology_macro_bridge.png")
     fig.savefig(out_fig, bbox_inches="tight")

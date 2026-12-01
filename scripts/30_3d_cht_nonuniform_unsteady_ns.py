@@ -333,9 +333,9 @@ def main():
         json.dump(summary, f, indent=2)
     print(f"Saved {out_json}", flush=True)
 
-    # Publication Figure (2 rows x 3 cols)
-    fig = plt.figure(figsize=(16.5, 9.2), dpi=180)
-    gs = GridSpec(2, 3, figure=fig, hspace=0.33, wspace=0.25)
+    # Publication Figure (2 rows x 3 cols, generous wspace/hspace for zero label overlap!)
+    fig = plt.figure(figsize=(19.0, 10.2), dpi=180)
+    gs = GridSpec(2, 3, figure=fig, hspace=0.38, wspace=0.44)
 
     # Helper to reshape 3D T_all (nx_n, ny_n, nz_n) and S_3d channel |u|
     T3_hx = res_3d_hx["T_all"].reshape((mesh3d.nx_n, mesh3d.ny_n, mesh3d.nz_n))

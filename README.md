@@ -180,6 +180,7 @@ Branched from `feat/eps-scaling-thermal`, this extension upgrades both hydrodyna
    - **Boundary-Clipped Periodic Hex Tiling** (`boundary_clip=True, wetted_only=True`): cuts explicit hexagonal wetted-perimeter mismatch from `-9.78%/-4.93%` to `+0.16%/-1.85%`.
    - **Stage-2 18D Dissipation-Sensitivity Basis + Per-Cell Printability Floor**: unlocks strict triple-Pareto gains even after high-printability Stage-1.5 convergence.
 
+![Master 6-Upgrade Quantitative Dashboard](figures/fig_all_6_upgrades_dashboard.png)
 ![Cross-Topology Macro Adjoint Bridge](figures/fig_cross_topology_macro_bridge.png)
 ![3D Monolithic CHT & Unsteady BDF2 NS](figures/fig_3d_cht_and_unsteady_vortex.png)
 
@@ -239,7 +240,8 @@ TOMAS_GeomResNet/
 │   ├── 27_flagship_engine_e2e_benchmarks.py # Unified 4-Stage Flagship Thermal-Fluid Engine E2E Suite (Stokes + Re=150 NS-CHT)
 │   ├── 28_flagship_isothermal_tomas_benchmarks.py # Complete Padhy et al. (2024) Sec 3.1-3.7 Flagship Isothermal Suite
 │   ├── 29_cross_topology_macro_bridge.py   # Stage-0 MI-SDF-VAE -> Differentiable Macro Adjoint + 300x300 Explicit Bridge
-│   └── 30_3d_cht_nonuniform_unsteady_ns.py # Full 3D Stretched-Mesh Monolithic CHT Adjoint + 2D BDF2 Unsteady NS Verification
+│   ├── 30_3d_cht_nonuniform_unsteady_ns.py # Full 3D Stretched-Mesh Monolithic CHT Adjoint + 2D BDF2 Unsteady NS Verification
+│   └── 31_visualize_all_upgrades_dashboard.py # Master 6-Upgrade Quantitative & Visual Dashboard generator
 ├── data/                                   # Compact homogenized datasets (*.npz)
 ├── results/                                # Complete JSON audit & benchmark records
 ├── figures/                                # Publication figures
