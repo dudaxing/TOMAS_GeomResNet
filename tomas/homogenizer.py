@@ -137,6 +137,7 @@ class FastFluidHomogenizer:
         edofMatp = dofVector_1[edofMatp_1 - 1] - 1
         self.dofVector_u = dofVector_1[0 : 2 * nn : 2] - 1
         self.dofVector_v = dofVector_1[1 : 2 * nn : 2] - 1
+        self.dofVector_p = dofVector_1[2 * nn : 3 * nn] - 1
         self.ndof = 3 * nnP
 
         p_idx, q_idx = np.meshgrid(np.arange(8), np.arange(8), indexing="ij")
@@ -225,9 +226,13 @@ class FastFluidHomogenizer:
         self.solver = PyPardisoSolver(mtype=mtype)
         self._analyzed = False
 
-    def homogenize(self, x_img: np.ndarray) -> np.ndarray:
-        """Compute 2x2 homogenized permeability tensor CH for x_img of shape (nelx, nely).
-        0 = solid, 1 = fluid.
+    def homogenize_with_fields(self, x_img: np.ndarray):
+        """Compute 2x2 homogenized permeability tensor CH AND micro-scale periodic Stokes fields.
+
+        Returns (CH, fields_dict) where u1, v1, p1 (unit x-body-force) and u2, v2, p2
+        (unit y-body-force) are shaped (nely+1, nelx+1) in standard Cartesian orientation
+        (row 0 = bottom y=-1, row nely = top y=+1, col 0 = left x=-1, col nelx = right x=+1),
+        matching fluid_mask (nely, nelx) where 1 = fluid, 0 = solid.
         """
         x = x_img.copy()
         if np.all(x == 1):
@@ -244,7 +249,6 @@ class FastFluidHomogenizer:
             self.solver._call_pardiso(A, self.F_sol)
             self._analyzed = True
 
-        # Phase 23: numerical factorization + solve reusing symbolic factorization!
         self.solver.set_phase(23)
         chi_sol = self.solver._call_pardiso(A, self.F_sol)
         chi = np.zeros((self.ndof, 2), dtype=np.float64)
@@ -256,6 +260,37 @@ class FastFluidHomogenizer:
         CH[1, 0] = np.sum(chi[self.dofVector_u, 1])
         CH[1, 1] = np.sum(chi[self.dofVector_v, 1])
         CH /= self.nel
+
+        # In MATLAB fluidHomogenization.m convention, node row 0 is +b (top) and row nely is -b (bottom),
+        # while x_img[ix, iy] has iy=0 at y=-1 (bottom) and current_mstr = x.T puts iy=0 at row 0!
+        # Wait: element row r maps to y = +b at row r and y = -b at row r+1, so row index increases downward
+        # in the FE element local coordinate system, meaning row 0 of chi corresponds to row 0 of current_mstr
+        # (i.e., y_idx=0 of x_img). Flipping y-velocity sign when plotting in y-up coordinates aligns flow
+        # with Cartesian (x, y) where row 0 is bottom (y=-1) and row nely is top (y=+1).
+        ny1, nx1 = self.nely + 1, self.nelx + 1
+        u1 = chi[self.dofVector_u, 0].reshape((ny1, nx1), order="F")
+        v1 = -chi[self.dofVector_v, 0].reshape((ny1, nx1), order="F")
+        p1 = -(chi[self.dofVector_p, 0].reshape((ny1, nx1), order="F"))
+        p1 = p1 - np.mean(p1)
+
+        # Negate load case 2 so it corresponds to +y (upward) unit body force in Cartesian y-up coordinates
+        u2 = -chi[self.dofVector_u, 1].reshape((ny1, nx1), order="F")
+        v2 = chi[self.dofVector_v, 1].reshape((ny1, nx1), order="F")
+        p2 = chi[self.dofVector_p, 1].reshape((ny1, nx1), order="F")
+        p2 = p2 - np.mean(p2)
+
+        fields = {
+            "u1": u1, "v1": v1, "p1": p1, "umag1": np.sqrt(u1**2 + v1**2),
+            "u2": u2, "v2": v2, "p2": p2, "umag2": np.sqrt(u2**2 + v2**2),
+            "fluid_mask": current_mstr.astype(np.uint8),
+        }
+        return CH, fields
+
+    def homogenize(self, x_img: np.ndarray) -> np.ndarray:
+        """Compute 2x2 homogenized permeability tensor CH for x_img of shape (nelx, nely).
+        0 = solid, 1 = fluid.
+        """
+        CH, _ = self.homogenize_with_fields(x_img)
         return CH
 
     def close(self):
@@ -316,20 +351,32 @@ def homogenize_batch_parallel(
     chunks = [mstr_images[i : i + chunk_size] for i in range(0, N, chunk_size)]
     results = [None] * len(chunks)
     done = 0
-    with ProcessPoolExecutor(
-        max_workers=num_workers,
-        initializer=_init_worker,
-        initargs=(nelx, nely, mtype, threads_per_worker),
-    ) as ex:
-        futures = {ex.submit(_worker_homogenize_chunk, c): idx for idx, c in enumerate(chunks)}
-        from concurrent.futures import as_completed
-        for fut in as_completed(futures):
-            idx = futures[fut]
-            res = fut.result()
-            results[idx] = res
-            done += res.shape[0]
-            if progress_callback:
-                progress_callback(done, N)
+    # Ensure spawned Windows workers inherit single-thread MKL/OMP BEFORE importing numpy/mkl!
+    env_keys = ("MKL_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+    prev_env = {k: os.environ.get(k) for k in env_keys}
+    for k in env_keys:
+        os.environ[k] = str(threads_per_worker)
+    try:
+        with ProcessPoolExecutor(
+            max_workers=num_workers,
+            initializer=_init_worker,
+            initargs=(nelx, nely, mtype, threads_per_worker),
+        ) as ex:
+            futures = {ex.submit(_worker_homogenize_chunk, c): idx for idx, c in enumerate(chunks)}
+            from concurrent.futures import as_completed
+            for fut in as_completed(futures):
+                idx = futures[fut]
+                res = fut.result()
+                results[idx] = res
+                done += res.shape[0]
+                if progress_callback:
+                    progress_callback(done, N)
+    finally:
+        for k, v in prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     all_res = np.vstack(results)
     return all_res[:, 0], all_res[:, 1], all_res[:, 2], all_res[:, 3]

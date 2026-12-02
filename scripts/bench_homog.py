@@ -3,7 +3,7 @@ os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 import sys, time
 import numpy as np
 
-sys.path.insert(0, r"E:\Coding\thermalFluids\TOMAS\reproduction")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tomas import supershape as ss
 from tomas.homogenizer import FastFluidHomogenizer, homogenize_batch_parallel
 

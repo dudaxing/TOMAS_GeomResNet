@@ -390,11 +390,17 @@ def build_boundary_conditions(
         dir_BC[mesh.node_to_vel_dof[m_out2, 0]] = _y_parabolic(0.875 * ly, 1.0 * ly, 3.0 * char_vel)(y[m_out2])
 
     elif problem == FluidProblem.DOUBLE_PIPE:
+        # Classic Borrvall & Petersson (2003) Double Pipe:
+        # Two parabolic inlets on left wall y in [1/6, 2/6]*ly and [4/6, 5/6]*ly (+char_vel)
+        # Two matching parabolic outlets on right wall y in [1/6, 2/6]*ly and [4/6, 5/6]*ly (+char_vel)
         m_in1 = left_mask & (y >= ly / 6.0 - tol) & (y <= 2.0 * ly / 6.0 + tol)
         m_in2 = left_mask & (y >= 4.0 * ly / 6.0 - tol) & (y <= 5.0 * ly / 6.0 + tol)
+        m_out1 = right_mask & (y >= ly / 6.0 - tol) & (y <= 2.0 * ly / 6.0 + tol)
+        m_out2 = right_mask & (y >= 4.0 * ly / 6.0 - tol) & (y <= 5.0 * ly / 6.0 + tol)
         dir_BC[mesh.node_to_vel_dof[m_in1, 0]] = _y_parabolic(ly / 6.0, 2.0 * ly / 6.0, char_vel)(y[m_in1])
         dir_BC[mesh.node_to_vel_dof[m_in2, 0]] = _y_parabolic(4.0 * ly / 6.0, 5.0 * ly / 6.0, char_vel)(y[m_in2])
-        # Note: in double_pipe outlet u is free? In TOMAS-main double_pipe fixes boundary u too.
+        dir_BC[mesh.node_to_vel_dof[m_out1, 0]] = _y_parabolic(ly / 6.0, 2.0 * ly / 6.0, char_vel)(y[m_out1])
+        dir_BC[mesh.node_to_vel_dof[m_out2, 0]] = _y_parabolic(4.0 * ly / 6.0, 5.0 * ly / 6.0, char_vel)(y[m_out2])
     else:
         raise ValueError(f"Unknown problem: {problem}")
 
@@ -603,19 +609,78 @@ class FastFluidSolver:
         dissipated_power = 0.5 * torch.sum(e_mu + rot_P_00 * e_x + rot_P_11 * e_y + rot_P_01 * e_xy)
         return dissipated_power, S
 
-    def get_nodal_velocity_magnitude(self, S: torch.Tensor) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return (X_grid, Y_grid, U_mag) on the (2*nely+1, 2*nelx+1) velocity node grid."""
-        S_np = S.detach().cpu().numpy()
+    def get_nodal_fields(self, S: torch.Tensor) -> dict:
+        """Return velocity vectors (u, v, |u|) on (2*nely+1, 2*nelx+1) and pressure P on (nely+1, nelx+1)."""
+        S_np = S.detach().cpu().numpy() if isinstance(S, torch.Tensor) else np.asarray(S, dtype=np.float64)
         u = S_np[self.mesh.u_velocity_dofs]
         v = S_np[self.mesh.v_velocity_dofs]
         umag = np.sqrt(u * u + v * v)
         nx_v = 2 * self.mesh.nelx + 1
         ny_v = 2 * self.mesh.nely + 1
-        # node_xy was built with Y, X = meshgrid(y, x), flattened row-major -> shape (nx_v, ny_v)
-        X = self.mesh.node_xy[:, 0].reshape((nx_v, ny_v)).T
-        Y = self.mesh.node_xy[:, 1].reshape((nx_v, ny_v)).T
-        U = umag.reshape((nx_v, ny_v)).T
-        return X, Y, U
+        X_v = self.mesh.node_xy[:, 0].reshape((nx_v, ny_v)).T
+        Y_v = self.mesh.node_xy[:, 1].reshape((nx_v, ny_v)).T
+        u_grid = u.reshape((nx_v, ny_v)).T
+        v_grid = v.reshape((nx_v, ny_v)).T
+        U_grid = umag.reshape((nx_v, ny_v)).T
+
+        p_start = self.mesh.num_velocity_dofs
+        p_end = p_start + self.mesh.num_pressure_dofs
+        p_raw = S_np[p_start:p_end]
+        nx_p = self.mesh.nelx + 1
+        ny_p = self.mesh.nely + 1
+        # pn = (nely + 1) * elx + ely -> shape (nx_p, ny_p) row-major -> transpose to (ny_p, nx_p)
+        # Note: B_18x4 uses +int (div v) q, so physical pressure p_phys = -p_raw (high at inlet, low at outlet).
+        P_grid = -p_raw.reshape((nx_p, ny_p)).T
+        P_grid = P_grid - np.mean(P_grid)
+        xp = np.linspace(0.0, self.mesh.length_x, nx_p)
+        yp = np.linspace(0.0, self.mesh.length_y, ny_p)
+        X_p, Y_p = np.meshgrid(xp, yp)
+        return {
+            "X_v": X_v, "Y_v": Y_v, "u": u_grid, "v": v_grid, "U_mag": U_grid,
+            "X_p": X_p, "Y_p": Y_p, "P": P_grid,
+        }
+
+    def get_elemental_dissipation(
+        self,
+        C_00: np.ndarray,
+        C_11: np.ndarray,
+        theta: np.ndarray,
+        S: np.ndarray,
+    ) -> dict:
+        """Compute exact per-element viscous, Brinkman, and total dissipated power grids (nely, nelx)."""
+        S_np = S.detach().cpu().numpy() if isinstance(S, torch.Tensor) else np.asarray(S, dtype=np.float64)
+        c00 = np.asarray(C_00, dtype=np.float64)
+        c11 = np.asarray(C_11, dtype=np.float64)
+        th = np.asarray(theta, dtype=np.float64)
+        p00 = 1.0 / c00
+        p11 = 1.0 / c11
+        c = np.cos(th)
+        s = np.sin(th)
+        rp00 = p00 * c * c + p11 * s * s
+        rp11 = p11 * c * c + p00 * s * s
+        rp01 = (p00 - p11) * c * s
+
+        u_e = S_np[self.mesh.edof_mat_velocity]
+        e_mu = 0.5 * np.einsum("ei,ij,ej->e", u_e, self.Amu_18, u_e)
+        e_brink = 0.5 * (
+            rp00 * np.einsum("ei,ij,ej->e", u_e, self.AalphaX_18, u_e)
+            + rp11 * np.einsum("ei,ij,ej->e", u_e, self.AalphaY_18, u_e)
+            + rp01 * np.einsum("ei,ij,ej->e", u_e, self.AalphaXY_18, u_e)
+        )
+        e_tot = e_mu + e_brink
+        nelx, nely = self.mesh.nelx, self.mesh.nely
+        # el = ely + elx * nely -> reshape (nelx, nely).T -> (nely, nelx)
+        return {
+            "j_total": e_tot.reshape((nelx, nely)).T,
+            "j_visc": e_mu.reshape((nelx, nely)).T,
+            "j_brink": e_brink.reshape((nelx, nely)).T,
+            "j_density": (e_tot / self.mesh.elem_area).reshape((nelx, nely)).T,
+        }
+
+    def get_nodal_velocity_magnitude(self, S: torch.Tensor) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return (X_grid, Y_grid, U_mag) on the (2*nely+1, 2*nelx+1) velocity node grid."""
+        f = self.get_nodal_fields(S)
+        return f["X_v"], f["Y_v"], f["U_mag"]
 
     def close(self):
         self.pardiso.free_memory(everything=True)
