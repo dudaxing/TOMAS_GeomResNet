@@ -609,6 +609,49 @@ class FastFluidSolver:
         dissipated_power = 0.5 * torch.sum(e_mu + rot_P_00 * e_x + rot_P_11 * e_y + rot_P_01 * e_xy)
         return dissipated_power, S
 
+    def solve_and_objective_full_tensor(
+        self,
+        C_00: torch.Tensor,
+        C_11: torch.Tensor,
+        C_01: torch.Tensor,
+        cell_scale_eps: float = 1.0,
+        solid_gate: Optional[torch.Tensor] = None,
+        eps_reg: float = 1e-6,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Exact differentiable Q2-Q1 Stokes-Brinkman solve for a full 2x2 SPD permeability tensor.
+
+        Inverts C_reg = [[C_00 + eps, C_01], [C_01, C_11 + eps]] analytically:
+            P_phys = (viscosity / cell_scale_eps^2) * solid_gate * C_reg^{-1}
+        where solid_gate in [0, 1] optionally suppresses open-fluid single-pixel phantom drag
+        smoothly and differentiably.
+        """
+        c00 = torch.clamp(C_00, min=0.0) + eps_reg
+        c11 = torch.clamp(C_11, min=0.0) + eps_reg
+        max_off = 0.995 * torch.sqrt(c00 * c11)
+        c01 = torch.clamp(C_01, min=-max_off, max=max_off)
+
+        det = torch.clamp(c00 * c11 - c01 * c01, min=1e-18)
+        scale = float(self.viscosity) / (float(cell_scale_eps) ** 2)
+        if solid_gate is not None:
+            scale_vec = scale * solid_gate
+        else:
+            scale_vec = scale
+
+        P_00 = scale_vec * (c11 / det)
+        P_11 = scale_vec * (c00 / det)
+        P_01 = scale_vec * (-c01 / det)
+
+        S = _FastStokesSolveFn.apply(P_00, P_11, P_01, self)
+
+        u_e = S[self.edof_vel_t]
+        e_mu = torch.einsum("ei,ij,ej->e", u_e, self.Amu_18_t, u_e)
+        e_x = torch.einsum("ei,ij,ej->e", u_e, self.AalphaX_18_t, u_e)
+        e_y = torch.einsum("ei,ij,ej->e", u_e, self.AalphaY_18_t, u_e)
+        e_xy = torch.einsum("ei,ij,ej->e", u_e, self.AalphaXY_18_t, u_e)
+
+        dissipated_power = 0.5 * torch.sum(e_mu + P_00 * e_x + P_11 * e_y + P_01 * e_xy)
+        return dissipated_power, S
+
     def get_nodal_fields(self, S: torch.Tensor) -> dict:
         """Return velocity vectors (u, v, |u|) on (2*nely+1, 2*nelx+1) and pressure P on (nely+1, nelx+1)."""
         S_np = S.detach().cpu().numpy() if isinstance(S, torch.Tensor) else np.asarray(S, dtype=np.float64)

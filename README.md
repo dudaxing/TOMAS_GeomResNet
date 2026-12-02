@@ -64,6 +64,50 @@ Computes, audits against exact $150\times 150$ Stokes homogenization, cross-veri
 
 ---
 
+## Fixed-Lattice Full-SPD-Tensor `Geom-ResNet` (`Square-Global SPD`, Gen 4a & Gen 4b)
+
+Previous surrogate generations (`Gen 1` Baseline 2D VAE, `Gen 2` Calibrated 2D VAE, and `Gen 3` `Geom-ResNet v2-AL`) predicted only the axis-aligned ($\theta = 0$) diagonal permeability $(C_{00}(0), C_{11}(0))$ and approximated rotated cells via tensor rotation $\mathbf{R}(\theta)\mathrm{diag}(C_{00}(0), C_{11}(0))\mathbf{R}(\theta)^T$. On a fixed square periodic lattice $[-1, 1]^2$, rotating an anisotropic obstacle changes its pore-throat clearances relative to the square cell walls and corners, creating an **irreducible local-frame physics error ceiling** (`2.59%` median / `21.19%` P90 on 500 unseen rotated shapes, and up to `47.7%` at $\theta=45^\circ$ on streamlined vanes).
+
+### Architectural Upgrades (`tomas/square_global_surrogate.py` & `tomas/fluid_solver.py`)
+1. **200D Lab-Frame Fixed-Square Differentiable Geometry Layer (`SquareGlobalGeometryLayer`)**: Evaluates $r_{\text{lab}}(\phi_k) = r_{\text{shape}}(\phi_k - \theta)$ in the fixed cell $[-1, 1]^2$ with clipped shoelace `solid_vf` (`0.0047%` err) and `norm_perim` (`0.0024%` err), axis-aligned AND $45^\circ/135^\circ$ diagonal pore-throat conductances, lab-frame inertia tensor $(I_{xx}, I_{yy}, I_{xy})$, and $k=1,2,4,6$ complex harmonics.
+2. **Strictly Guaranteed-SPD Full 2×2 Permeability Ensemble (`SquareGlobalSPDEnsemble`)**: 5-member Residual SiLU MLP predicting $C_{00}=10^{z_0}$, $C_{11}=10^{z_1}$, $\rho = 0.995\tanh(z_\rho)$, $C_{01} = \rho\sqrt{C_{00}C_{11}}$ — guaranteeing $\det(\mathbf{C}) > 0$ everywhere with **0 SPD violations** and exact analytical PARDISO transpose adjoints (`FD grad err ~ 1e-8`).
+3. **Exact $D_4$ 8× Square-Lattice Symmetry Augmentation & Closed-Loop Active Learning (`scripts/14_train_square_global_spd.py`)**: Sampling `4,000` unique-node $150\times 150$ shapes in the exact $D_4$ fundamental domain $[0, \pi/4]$ + `800` closed-loop AL queries expands without extra FEA to **`38,400`** exact training samples covering $[0, 2\pi)$, achieving **`0.465%` median / `1.653%` P90** unseen full-tensor error (**`0.093%` $D_4$ equivariance**).
+4. **Full-Tensor Macro Solver & Physical Two-Scale Scaling (`Gen 4a` vs `Gen 4b`)**: `FastFluidSolver.solve_and_objective_full_tensor` supports both unscaled TOMAS $\varepsilon=1$ (`Gen 4a`, pure single-variable A/B test vs `Gen 3 v2-AL`) and physically consistent two-scale scaling $\mathbf{P}_{\text{phys}} = \frac{\mu}{\varepsilon^2} g(v_s)\mathbf{C}_{\text{fixed}}^{-1}$ with a tight $C^1$ smoothstep open-fluid gate $v_s \in [0.0026, 0.0055]$ (`Gen 4b`).
+
+### Multi-Generation Audit Across Rotated Unit Cells & 7 Macro Tasks (`scripts/15_square_global_spd_benchmarks.py`)
+
+All designs (`FRESH_SEED=2026`, `Gen 3`/`4a`/`4b` sharing smooth manufacturable `smooth_low_m`) are audited identically on **exact $D_4$-folded fixed-lattice $150\times 150$ full-tensor FEA** and **full-scale explicit assembled Q1-Q1 Stokes** ($J_{\text{pump}} = J_{\text{visc}} + J_{\text{brink}} + J_{\text{stab}}$):
+
+| Generation | Rot. Unit Cell Frob Med (P90) | 7-Task Avg Cell Frob | 7-Task Avg Macro $J$ Err (Fixed-Lat.) | 7-Task Unscaled $J$ (vs G3) | 7-Task Explicit $J_{\text{pump}}$ (vs G3) | 7-Task Hom-vs-Exp Vel $L_2$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **G1: Baseline 2D VAE** | `19.51%`* (`45.34%`) | `16.44%` | `1.59%` | `125.1%` | `2117.5%` | `17.4%` |
+| **G2: Calibrated 2D VAE** | `7.75%`* (`36.21%`) | `7.53%` | `3.11%` | `91.8%` | `681.0%` | `12.5%` |
+| **G3: Geom-ResNet v2-AL (Local)** | `3.44%` (`21.57%`) | `14.39%` | `12.47%` | `100.0%` | `100.0%` | `31.8%` |
+| *Oracle Exact $\theta=0$ FEA + Rot* | *`2.59%` (`21.19%`)* | — | — | — | — | — |
+| **G4a: Square-Global SPD ($\varepsilon=1$)** | **`0.47%`** (**`1.65%`**) | **`0.74%`** (`19.4×` vs G3) | **`0.12%`** (`104×` vs G3) | **`88.2%`** (`-11.8%`) | `98.3%` | `20.8%` |
+| **G4b: Square-Global SPD (Phys $\varepsilon^2$)** | **`0.47%`** (**`1.65%`**) | **`1.74%`** (`8.3×` vs G3) | **`2.20%`** (`5.7×` vs G3) | — | **`59.6%`** (**`-40.4%`**) | **`10.2%`** (`3.1×` vs G3) |
+
+*\*G1/G2 unit-cell rotated error audited on their decoded 2D manifolds (`250` random $(z,\theta)$); G1/G2 macro designs use unconstrained high-lobe spiny stars ($m_{\text{eff}} \le 22$), whereas G3/G4a/G4b share strictly smooth manufacturable low-$m$ shapes ($m_{\text{eff}} \in \{2,4,6\}$).*
+
+Key per-device highlights (all audited vs. exact fixed-lattice $150\times 150$ FEA & full-scale explicit Stokes):
+- **Diffuser Pareto ($\Gamma=50..80$)**: `Gen 4a` cuts `Gen 3` cell Frob error from `11.8%–22.8%` $\to$ **`0.68%–1.59%`**, macro $J$ error from `5.4%–15.9%` $\to$ **`0.10%–0.76%`**, and true fixed-lattice $J$ by **`-5.5%` to `-18.0%`** (`49.11 -> 40.25` at $\Gamma=80$); `Gen 4b` cuts explicit $J_{\text{pump}}$ at $\Gamma=60$ from `353.9` $\to$ **`215.6`** (`-39%`).
+- **Bent Pipe (`20×60`, Vol $0.75$ & Area $75.69$)**: `Gen 4a` achieves **`0.00%–0.01%`** macro $J$ error (`0.10%–0.40%` cell Frob); `Gen 4b` achieves **`0.00%`** macro $J$ error and cuts explicit $J_{\text{pump}}$ to **`10.3`** (Vol, `-42.5%` vs G3) and **`12.7`** (Area, `-18%` vs G3), matching homogenized $J_{\text{phys}}$ (`10.49` / `13.21`) within `1.8%–3.9%`.
+- **Bifurcated Pipe (`16×16`, $\Gamma\ge 70$)**: `Gen 3`'s hidden rotation error (`37.19%` cell Frob, `6.55%` $J$ err, $J_{\text{pump}}=329.5$) is crushed by `Gen 4a` (`1.50%` Frob, `0.03%` $J$ err, $J_{\text{pump}}=104.7$) and `Gen 4b` (`0.10%` $J$ err, **$J_{\text{pump}}=76.7$ — `4.3×` lower**).
+- **Double Pipe (`27×18`, Vol $0.50$ & Area $80$)**: On Vol $0.50$, `Gen 4a` cuts true fixed-lattice $J$ by **`-44.9%`** (`41.11 -> 22.65`, `0.10%` err) while `Gen 4b` cuts explicit $J_{\text{pump}}$ by **`9.0×`** (`1186.3 -> 132.5`, `0.01%` $J$ err).
+
+![Square-Global SPD Unit-Cell & D4 Audit](figures/fig_sqglobal_01_surrogate_and_d4_audit.png)
+![Square-Global SPD Diffuser Pareto & Explicit Stokes](figures/fig_sqglobal_02_diffuser_pareto_and_explicit.png)
+![Square-Global SPD Bent, Bifurcated, and Double Pipe Comparison](figures/fig_sqglobal_03_bent_bifurc_dblpipe_comparison.png)
+![Square-Global SPD Generational Scorecard](figures/fig_sqglobal_04_generational_scorecard.png)
+
+---
+
+## Standalone Verification Study: Homogenized vs. Explicit Assembled Microstructures (`homog_vs_explicit_study/`)
+
+An isolated standalone verification module (`homog_vs_explicit_study/`) quantifies all 6 physical and numerical sources of discrepancy between homogenized effective permeability and explicitly assembled microstructures (two-scale $\varepsilon^2$ scaling, open-fluid single-pixel phantom drag, finite scale separation $\varepsilon = \Delta x / L$, fixed-lattice rotated full-tensor breakdown, Q1-Q1 PSPG energy balance $J_{\text{pump}} = J_{\text{visc}} + J_{\text{brink}} + J_{\text{stab}}$, and cell-to-cell spatial heterogeneity). See [homog_vs_explicit_study/README.md](homog_vs_explicit_study/README.md) for details.
+
+---
+
 ## Repository Structure
 
 ```text
@@ -75,11 +119,12 @@ TOMAS_GeomResNet/
 │   ├── vae_model.py                        # Baseline 10D -> 2D VAE (Padhy et al. 2024)
 │   ├── enhanced_surrogate.py               # On-manifold calibrated 2D VAE (Calibrated2DVAE)
 │   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble (v1/v2)
+│   ├── square_global_surrogate.py          # Fixed-lattice 200D lab-frame + guaranteed-SPD full-tensor surrogate (Gen 4)
 │   ├── optimizer.py                        # Latent-space multiscale topology optimization engine
 │   ├── geom_optimizer.py                   # Direct geometry optimizer (smooth_m2, smooth_low_m, full_6d)
 │   ├── plotting.py                         # Vectorized PolyCollection multiscale visualization helpers
 │   └── visualization.py                    # Universal full-scale explicit Stokes solver, cell audits & multi-field plotters
-├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 13)
+├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 15)
 │   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes
 │   ├── 02_train_vae_and_eval.py            # Train baseline 2D VAE & Table 1 audit
 │   ├── 03_exp_ideal_microstructure.py      # Sec 3.1 ideal microstructure search
@@ -92,8 +137,11 @@ TOMAS_GeomResNet/
 │   ├── 10_rerun_benchmarks_enhanced.py     # Enhanced 2D VAE benchmark re-audits
 │   ├── 11_geom_resnet_opt_benchmarks.py    # Zero-bottleneck Geom-ResNet v1 benchmarks
 │   ├── 12_active_learning_and_smooth_low_m.py # Active learning (v2-AL) & 3-head smooth_low_m suite
-│   └── 13_comprehensive_case_visualization.py # All-cases computation, 150x150 audits, explicit Stokes & 9-figure atlas
-├── data/                                   # Compact homogenized datasets (*.npz, ~1.3 MB total)
+│   ├── 13_comprehensive_case_visualization.py # All-cases computation, 150x150 audits, explicit Stokes & 9-figure atlas
+│   ├── 14_train_square_global_spd.py       # 7D D4-augmented dataset, Square-Global SPD training & closed-loop AL
+│   └── 15_square_global_spd_benchmarks.py  # Multi-gen fixed-lattice & explicit-Stokes benchmarks + 4 comparative figures
+├── homog_vs_explicit_study/                # Standalone homogenized-vs-explicit verification study (isolated)
+├── data/                                   # Compact homogenized datasets (*.npz, ~1.7 MB total)
 ├── results/                                # Complete JSON audit & benchmark records
 ├── figures/                                # Publication figures
 └── requirements.txt
@@ -104,8 +152,9 @@ TOMAS_GeomResNet/
 ```bash
 pip install -r requirements.txt
 # On Windows with PyTorch + MKL PARDISO, set KMP_DUPLICATE_LIB_OK=TRUE
-python scripts/11_geom_resnet_opt_benchmarks.py
 python scripts/12_active_learning_and_smooth_low_m.py
+python scripts/14_train_square_global_spd.py
+python scripts/15_square_global_spd_benchmarks.py
 ```
 
-*(Note: Large `.pt` model checkpoints are excluded from git via `.gitignore` and are automatically trained/cached from the included `data/*.npz` datasets when running scripts `02`, `09`, `11`, and `12`.)*
+*(Note: Large `.pt` model checkpoints are excluded from git via `.gitignore` and are automatically trained/cached from the included `data/*.npz` datasets when running scripts `02`, `09`, `11`, `12`, `14`, and `15`.)*
