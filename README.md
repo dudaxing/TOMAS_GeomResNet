@@ -102,6 +102,38 @@ Key per-device highlights (all audited vs. exact fixed-lattice $150\times 150$ F
 
 ---
 
+## Gen 4c: Coupled Binary Existence Field ($\chi_e \in \{0,1\}$) & Manufacturable `Square-Global SPD` (`scripts/16_gen4c_coupled_existence_benchmarks.py`)
+
+Diagnosing `Gen 4b` on the Diffuser revealed why an area-only open-fluid gate $g(v_s)$ left a residual flaw (`J err = 10.68%`, `vel L2 = 31.3%`): `111/225` cells sat on the gate ramp as ultra-thin concave 3-armed `Y`-spiders (`a=0.050, b=0.737`, `perim/sqrt(area)=8.53`), stealing `22.6%` of $\Gamma$ at discounted drag while blocking the explicit `300×300` flow.
+
+**Gen 4c** solves all four root causes simultaneously **without retraining `SquareGlobalSPDEnsemble`**:
+1. **Explicit Binary Cell-Existence Head (`DirectShapeNet(..., use_existence_field=True, min_ab=0.12)`)**: Heaviside projection ($\beta: 1.5 \to 20$) + final STE binarization $\chi_e \in \{0, 1\}$, initialized with unsaturated linear logit + soft-epoch L2 regularizer (`1e-3`).
+2. **RAMP Concave Drag vs. Linear Geometry Coupling**: Brinkman drag scales as $w_{\text{drag}}(\chi) = \frac{4\chi}{1+3\chi}$ (`80%` drag at $\chi=0.5$) while effective perimeter $\Gamma_e^{\text{eff}} = \chi_e \Gamma_e$ and solid volume $v_{s,e}^{\text{eff}} = \chi_e v_{s,e}$ scale linearly (`50%` credit at $\chi=0.5$), repelling grayscale clustering on BOTH perimeter and volume constraints; at binary STE $\chi_e \in \{0, 1\}$, both equal exact $\{0, 1\}$ (`0.0000` phantom perimeter, `0` ramp cells, exact FD adjoint error `1.20e-8`).
+3. **100% Consistent Explicit Assembly & Printability**: Open cells ($\chi_e = 0$) are pure unobstructed fluid (`0` solid pixels) in full-scale explicit Stokes, and all present solid cells ($\chi_e = 1$) satisfy $a, b \in [0.12, 0.75]$ (still supporting `6.25:1` streamlined vanes while guaranteeing printable solid thickness).
+
+### Complete 6-Variant Evolutionary Scorecard (`G1 → G4c`, 7 Macro Tasks, `FRESH_SEED=2026`)
+
+| Generation | Rot. Unit Cell Frob | 7-Task Avg Cell Frob | 7-Task Avg Macro $J$ Err | Diffuser $J_{\text{pump}}$ (vs G3) | 7-Task Explicit $J_{\text{pump}}$ (vs G3) | 7-Task Avg Vel $L_2$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **G1: Base 2D VAE** | `19.51%`* | `16.44%` | `1.59%` | `103.7%` | `2117.5%` | `17.4%` |
+| **G2: Cal. 2D VAE** | `7.75%`* | `7.53%` | `3.11%` | `4.4%` *(spiny)* | `681.0%` | `12.5%` |
+| **G3: v2-AL (Local)** | `3.44%` | `14.39%` | `12.47%` | `100.0%` | `100.0%` | `31.8%` |
+| **G4a: Sq-SPD ($\varepsilon=1$)** | `0.47%` | **`0.74%`** | **`0.12%`** | `96.7%` | `98.3%` | `20.8%` |
+| **G4b: Sq-SPD (vf-gate)** | `0.47%` | `1.74%` | `2.20%` | `68.1%` | `59.6%` | `10.2%` |
+| **G4c: Sq-SPD (Coupled $\chi\in\{0,1\}$)** | **`0.47%`** | `2.85%` | **`0.15%`** (`83×` vs G3) | **`14.9%`** (**`6.7×` ↓**) | **`43.8%`** (**`-56.2%`**) | **`4.8%`** (**`6.6×` ↓**) |
+
+Key `Gen 4c` per-device breakthroughs (all audited against exact fixed-lattice $150\times 150$ FEA & coupled full-scale explicit Stokes):
+- **Diffuser Pareto ($\Gamma = 50, 60, 70, 80$)**: Eliminates 100% of open-channel `Y`-spiders (`phantom = 0.0`), dropping explicit `300×300` $J_{\text{pump}}$ to **`53.4 → 46.4 → 63.4 → 225.6`** (`4.5×–10.5×` lower than `G3`/`G4a`/`G4b` across $\Gamma=60, 70, 80$!), macro $J$ error to **`0.00%–0.70%`**, and velocity $L_2$ to **`4.5%–6.7%`**.
+- **Bent Pipe (`20×60`)**: Vol `0.75` (`J_pump = 11.7`, `J err = 0.00%`, `vel L2 = 2.1%`), Area `75.7` (`J_pump = 12.8`, `J err = 0.00%`, `vel L2 = 2.4%`, `min_ab = 0.30`).
+- **Asymmetric Bifurcated Pipe (`16×16`, $\Gamma \ge 70$)**: **`J_pump = 52.4`** (**`6.3×` lower than G3**, `1.46×` lower than G4b), `J err = 0.18%`, `vel L2 = 6.2%`, `min_ab = 0.37`.
+- **Symmetric Double Pipe (`27×18`)**: Vol `0.50` achieves **`J_pump = 55.9`** (**`21.2×` lower than G3**, `2.37×` lower than G4b, `J err = 0.00%`, `vel L2 = 5.1%`); Area `80` discovers a clean Borrvall–Petersson merged central pipe (`J_pump = 18.0`, `J err = 0.10%`, `vel L2 = 5.6%`, `min_ab = 0.66`).
+
+![Gen 4c Diffuser Elimination of Y-Spiders](figures/fig_gen4c_01_diffuser_elimination_of_yspiders.png)
+![Gen 4c All Devices Explicit Comparison](figures/fig_gen4c_02_all_devices_explicit_comparison.png)
+![TOMAS_GeomResNet Full Evolution G1 to G4c](figures/fig_gen4c_03_full_evolution_g1_to_g4c.png)
+
+---
+
 ## Standalone Verification Study: Homogenized vs. Explicit Assembled Microstructures (`homog_vs_explicit_study/`)
 
 An isolated standalone verification module (`homog_vs_explicit_study/`) quantifies all 6 physical and numerical sources of discrepancy between homogenized effective permeability and explicitly assembled microstructures (two-scale $\varepsilon^2$ scaling, open-fluid single-pixel phantom drag, finite scale separation $\varepsilon = \Delta x / L$, fixed-lattice rotated full-tensor breakdown, Q1-Q1 PSPG energy balance $J_{\text{pump}} = J_{\text{visc}} + J_{\text{brink}} + J_{\text{stab}}$, and cell-to-cell spatial heterogeneity). See [homog_vs_explicit_study/README.md](homog_vs_explicit_study/README.md) for details.
@@ -139,7 +171,8 @@ TOMAS_GeomResNet/
 │   ├── 12_active_learning_and_smooth_low_m.py # Active learning (v2-AL) & 3-head smooth_low_m suite
 │   ├── 13_comprehensive_case_visualization.py # All-cases computation, 150x150 audits, explicit Stokes & 9-figure atlas
 │   ├── 14_train_square_global_spd.py       # 7D D4-augmented dataset, Square-Global SPD training & closed-loop AL
-│   └── 15_square_global_spd_benchmarks.py  # Multi-gen fixed-lattice & explicit-Stokes benchmarks + 4 comparative figures
+│   ├── 15_square_global_spd_benchmarks.py  # Multi-gen fixed-lattice & explicit-Stokes benchmarks + 4 comparative figures
+│   └── 16_gen4c_coupled_existence_benchmarks.py # Gen 4c coupled binary existence-field benchmarks & G1->G4c evolution figs
 ├── homog_vs_explicit_study/                # Standalone homogenized-vs-explicit verification study (isolated)
 ├── data/                                   # Compact homogenized datasets (*.npz, ~1.7 MB total)
 ├── results/                                # Complete JSON audit & benchmark records

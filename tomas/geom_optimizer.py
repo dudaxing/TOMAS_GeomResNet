@@ -32,10 +32,15 @@ class DirectShapeNet(nn.Module):
         num_layers: int = 2,
         num_neurons: int = 32,
         seed: int = 77,
+        use_existence_field: bool = False,
+        min_ab: float = 0.05,
     ):
         super().__init__()
         set_seed(seed)
         self.mode = mode
+        self.use_existence_field = use_existence_field
+        self.min_ab = float(min_ab)
+        self.ab_span = 0.75 - self.min_ab
         if mode == "smooth_m2":
             out_dim = 6
         elif mode == "smooth_low_m":
@@ -43,6 +48,8 @@ class DirectShapeNet(nn.Module):
             out_dim = 19
         else:
             out_dim = 7
+        if use_existence_field:
+            out_dim += 1
         self.layers = nn.ModuleList()
         self.bn_layers = nn.ModuleList()
         cur = input_dim
@@ -56,6 +63,10 @@ class DirectShapeNet(nn.Module):
         self.out_layer = nn.Linear(cur, out_dim, dtype=torch.float64)
         nn.init.xavier_normal_(self.out_layer.weight, gain=0.5)
         nn.init.zeros_(self.out_layer.bias)
+        if use_existence_field:
+            with torch.no_grad():
+                # sigmoid(1.1) ~= 0.75 initial active presence
+                self.out_layer.bias[-1] = 1.10
         self.act = nn.LeakyReLU()
 
     def forward(
@@ -69,8 +80,8 @@ class DirectShapeNet(nn.Module):
 
         aux = None
         if self.mode == "smooth_m2":
-            a = 0.05 + 0.70 * s[:, 0]
-            b = 0.05 + 0.70 * s[:, 1]
+            a = self.min_ab + self.ab_span * s[:, 0]
+            b = self.min_ab + self.ab_span * s[:, 1]
             m = torch.ones_like(a)  # m=1.0 -> m_eff = 2.0 (smooth fish/ellipse/teardrop/rounded-square)
             n1 = 0.5 + 9.5 * s[:, 2]
             n2 = 0.5 + 9.5 * s[:, 3]
@@ -78,13 +89,13 @@ class DirectShapeNet(nn.Module):
             theta = np.pi * s[:, 5]
         elif self.mode == "smooth_low_m":
             # 3 independent smooth parameter heads (k=0: m_eff=2, k=1: m_eff=4, k=2: m_eff=6)
-            # Bounds: a,b in [0.05, 0.75], n1 in [2.0, 10.0], n2,n3 in [2.0, 8.0] (strictly smooth, zero cusps/needles)
+            # Bounds: a,b in [min_ab, 0.75], n1 in [2.0, 10.0], n2,n3 in [2.0, 8.0] (strictly smooth, zero cusps/needles)
             s_heads = s[:, :15].view(-1, 3, 5)
-            a_k = 0.05 + 0.70 * s_heads[:, :, 0]    # (B, 3)
-            b_k = 0.05 + 0.70 * s_heads[:, :, 1]    # (B, 3)
-            n1_k = 2.0 + 8.0 * s_heads[:, :, 2]     # (B, 3)
-            n2_k = 2.0 + 6.0 * s_heads[:, :, 3]     # (B, 3)
-            n3_k = 2.0 + 6.0 * s_heads[:, :, 4]     # (B, 3)
+            a_k = self.min_ab + self.ab_span * s_heads[:, :, 0]    # (B, 3)
+            b_k = self.min_ab + self.ab_span * s_heads[:, :, 1]    # (B, 3)
+            n1_k = 2.0 + 8.0 * s_heads[:, :, 2]                    # (B, 3)
+            n2_k = 2.0 + 6.0 * s_heads[:, :, 3]                    # (B, 3)
+            n3_k = 2.0 + 6.0 * s_heads[:, :, 4]                    # (B, 3)
             theta = np.pi * s[:, 15]
             # Bounded logits prevent saturation across warm-started Pareto continuations!
             lobe_logits = 3.0 * torch.tanh(raw[:, 16:19])
@@ -98,16 +109,16 @@ class DirectShapeNet(nn.Module):
             n3 = n3_k[row, idx]
             aux = {"a_k": a_k, "b_k": b_k, "n1_k": n1_k, "n2_k": n2_k, "n3_k": n3_k, "lobe_logits": lobe_logits}
         elif self.mode == "low_m":
-            a = 0.05 + 0.70 * s[:, 0]
-            b = 0.05 + 0.70 * s[:, 1]
+            a = self.min_ab + self.ab_span * s[:, 0]
+            b = self.min_ab + self.ab_span * s[:, 1]
             m = 0.55 + 2.85 * s[:, 2]  # round(m) in {1, 2, 3} -> m_eff in {2, 4, 6}
             n1 = 0.5 + 9.5 * s[:, 3]
             n2 = 0.5 + 9.5 * s[:, 4]
             n3 = 0.5 + 9.5 * s[:, 5]
             theta = np.pi * s[:, 6]
         elif self.mode == "full_6d":
-            a = 0.05 + 0.70 * s[:, 0]
-            b = 0.05 + 0.70 * s[:, 1]
+            a = self.min_ab + self.ab_span * s[:, 0]
+            b = self.min_ab + self.ab_span * s[:, 1]
             m = 0.55 + 10.45 * s[:, 2]  # round(m) in {1..11} -> m_eff in {2..22}
             n1 = 0.5 + 9.5 * s[:, 3]
             n2 = 0.5 + 9.5 * s[:, 4]
@@ -115,6 +126,12 @@ class DirectShapeNet(nn.Module):
             theta = np.pi * s[:, 6]
         else:
             raise ValueError(f"Unknown mode: {self.mode}")
+
+        if self.use_existence_field:
+            if aux is None:
+                aux = {}
+            # Unbounded linear logit (kept responsive via soft-epoch L2 reg, never dead-saturated by tanh)
+            aux["exist_logit"] = raw[:, -1]
         return a, b, m, n1, n2, n3, theta, aux
 
 

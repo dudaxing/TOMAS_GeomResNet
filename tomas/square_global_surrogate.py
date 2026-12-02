@@ -702,11 +702,20 @@ class SquareGlobalOptConfig:
     re_init_j0_epoch: Optional[int] = 20
     print_every: int = 150
     init_state_dict: Optional[dict] = None
-    # Physical two-scale eps^2 & open-fluid gate options
+    # Physical two-scale eps^2 & open-fluid gate options (Gen 4b)
     cell_scale_eps: float = 1.0          # 1.0 = TOMAS unscaled; mesh.elem_dx = physical eps^2!
     use_open_fluid_gate: bool = False    # True = smoothly zero phantom Brinkman drag on open cells
     open_vcut_lo: float = 0.0026         # Exact 0.0 drag for min-speck open cells (a=b=0.05 -> vf<=0.0025)
     open_vcut_hi: float = 0.0055         # Exact 1.0 drag above 0.55% solid (prevents thin-fin gate gaming!)
+    # Coupled Binary Existence Field & Manufacturable Lower Bound options (Gen 4c)
+    use_existence_field: bool = False    # True = explicit chi_e in {0,1} coupled across drag, Gamma, vf & explicit mask
+    min_ab: float = 0.05                 # Set 0.12 for Gen 4c printable solid cells (still allows 6.25:1 vanes!)
+    exist_beta_start: float = 1.5        # Initial Heaviside sharpness beta
+    exist_beta_end: float = 20.0         # Final Heaviside sharpness beta before STE
+    exist_ste_frac: float = 0.75         # Epoch fraction where exact binary STE chi_e in {0,1} activates
+    exist_ramp_q: float = 3.0            # RAMP concave drag penalty (1+q)*chi/(1+q*chi); exact identity on {0,1}!
+    re_init_j0_epochs: Optional[List[int]] = None  # Optional multiple J0 re-anchor epochs (e.g. [20, 60])
+    lobe_tau_start: float = 1.2          # Initial Softmax temperature for smooth_low_m lobe switching
 
 
 def run_square_global_optimization(
@@ -745,6 +754,8 @@ def run_square_global_optimization(
         num_layers=cfg.num_layers,
         num_neurons=cfg.num_neurons,
         seed=cfg.nn_seed,
+        use_existence_field=cfg.use_existence_field,
+        min_ab=cfg.min_ab,
     )
     if cfg.init_state_dict is not None:
         net.load_state_dict(cfg.init_state_dict)
@@ -770,11 +781,12 @@ def run_square_global_optimization(
             optimizer.zero_grad()
             a, b, m, n1, n2, n3, theta_raw, aux = net(xy_feat)
             theta = theta_raw * theta_signs
+            frac = epoch / max(cfg.num_epochs - 1, 1)
 
             if cfg.mode == "smooth_low_m":
                 B = a.shape[0]
-                frac = epoch / max(cfg.num_epochs - 1, 1)
-                tau = max(0.05, 1.2 * (0.05 / 1.2) ** min(frac / 0.70, 1.0))
+                tau_0 = cfg.lobe_tau_start
+                tau = max(0.05, tau_0 * (0.05 / tau_0) ** min(frac / 0.70, 1.0))
                 lobe_logits = aux["lobe_logits"]
                 w_soft = torch.softmax(lobe_logits / tau, dim=1)
                 if frac >= 0.70:
@@ -828,22 +840,52 @@ def run_square_global_optimization(
                     a, b, m, n1, n2, n3, theta, use_ste_round_m=use_ste
                 )
 
-            fluid_vf = 1.0 - solid_vf
-            elem_perim = mesh.elem_dx * cfg.perim_scale * norm_perim
-            if cfg.use_open_fluid_gate:
+            exist_mask_t = None
+            exist_prob_t = None
+            if cfg.use_existence_field:
+                rho_raw = torch.sigmoid(aux["exist_logit"])
+                exist_prob_t = rho_raw
+                beta = cfg.exist_beta_start * (
+                    cfg.exist_beta_end / max(cfg.exist_beta_start, 1e-6)
+                ) ** min(frac / max(cfg.exist_ste_frac, 1e-6), 1.0)
+                eta = 0.5
+                t_eta = torch.tanh(torch.tensor(beta * eta, dtype=torch.float64))
+                chi_soft = (t_eta + torch.tanh(beta * (rho_raw - eta))) / (2.0 * t_eta)
+                if frac >= cfg.exist_ste_frac:
+                    chi_hard = (rho_raw >= eta).to(dtype=torch.float64)
+                    chi = (chi_hard - chi_soft).detach() + chi_soft
+                else:
+                    chi = chi_soft
+                exist_mask_t = chi
+                # RAMP concave drag penalty repels grayscale chi in (0,1); exact identity on {0,1}!
+                q_r = cfg.exist_ramp_q
+                solid_gate = ((1.0 + q_r) * chi) / (1.0 + q_r * chi)
+                eff_solid_vf = chi * solid_vf
+                eff_norm_perim = chi * norm_perim
+            elif cfg.use_open_fluid_gate:
                 t_g = torch.clamp(
                     (solid_vf - cfg.open_vcut_lo) / max(cfg.open_vcut_hi - cfg.open_vcut_lo, 1e-8),
                     0.0, 1.0,
                 )
                 solid_gate = t_g * t_g * (3.0 - 2.0 * t_g)
+                eff_solid_vf = solid_vf
+                eff_norm_perim = norm_perim
             else:
                 solid_gate = None
+                eff_solid_vf = solid_vf
+                eff_norm_perim = norm_perim
+
+            fluid_vf = 1.0 - eff_solid_vf
+            elem_perim = mesh.elem_dx * cfg.perim_scale * eff_norm_perim
 
             fluid_loss, S = solver.solve_and_objective_full_tensor(
                 C00, C11, C01, cell_scale_eps=cfg.cell_scale_eps, solid_gate=solid_gate
             )
 
-            if epoch == 0 or (cfg.re_init_j0_epoch is not None and epoch == cfg.re_init_j0_epoch):
+            reinit_list = cfg.re_init_j0_epochs
+            if epoch == 0 or (cfg.re_init_j0_epoch is not None and epoch == cfg.re_init_j0_epoch) or (
+                reinit_list is not None and epoch in reinit_list
+            ):
                 J0 = fluid_loss.item()
 
             alpha = cfg.alpha0 + epoch * cfg.del_alpha
@@ -855,12 +897,17 @@ def run_square_global_optimization(
                 g = torch.tensor(0.0, dtype=torch.float64)
 
             total_loss = fluid_loss / J0 + alpha * (g**2)
+            if cfg.use_existence_field and frac < cfg.exist_ste_frac:
+                # Tiny soft-epoch logit L2 regularizer prevents dead-gradient sigmoid saturation
+                total_loss = total_loss + 1e-3 * torch.mean(aux["exist_logit"] ** 2)
 
             sp6_np = torch.stack([a, b, m, n1, n2, n3], dim=1).detach().cpu().numpy()
             th_np = theta.detach().cpu().numpy()
             G_val = torch.sum(elem_perim).item()
             vf_val = torch.mean(fluid_vf).item()
             J_val = fluid_loss.item()
+            ex_mask_np = exist_mask_t.detach().cpu().numpy().copy() if exist_mask_t is not None else None
+            ex_prob_np = exist_prob_t.detach().cpu().numpy().copy() if exist_prob_t is not None else None
 
             history["epoch"].append(epoch)
             history["dissipated_power"].append(J_val)
@@ -869,13 +916,16 @@ def run_square_global_optimization(
             history["constraint_val"].append(g.item())
 
             if epoch in cfg.snapshot_epochs:
-                snapshots[epoch] = {
+                snap = {
                     "shape_params_6": sp6_np.copy(),
                     "theta": th_np.copy(),
                     "dissipated_power": J_val,
                     "contact_area": G_val,
                     "fluid_vol_frac": vf_val,
                 }
+                if ex_mask_np is not None:
+                    snap["exist_mask"] = ex_mask_np.copy()
+                snapshots[epoch] = snap
 
             last_state = {
                 "epoch": epoch,
@@ -888,15 +938,20 @@ def run_square_global_optimization(
                 "dissipated_power": J_val,
                 "contact_area": G_val,
                 "fluid_vol_frac": vf_val,
-                "solid_vf_per_elem": solid_vf.detach().cpu().numpy().copy(),
+                "solid_vf_per_elem": eff_solid_vf.detach().cpu().numpy().copy(),
+                "raw_solid_vf_per_elem": solid_vf.detach().cpu().numpy().copy(),
                 "perim_per_elem": elem_perim.detach().cpu().numpy().copy(),
                 "unc_mean": float(unc.mean().item()),
             }
+            if ex_mask_np is not None:
+                last_state["exist_mask"] = ex_mask_np
+                last_state["exist_prob"] = ex_prob_np
 
             if epoch % cfg.print_every == 0 or epoch == cfg.num_epochs - 1:
+                ex_str = f" | solid={int(np.sum(ex_mask_np > 0.5))}/{len(ex_mask_np)}" if ex_mask_np is not None else ""
                 print(
                     f"  [SqGlobal-{cfg.mode} eps={cfg.cell_scale_eps:.3f}] Ep {epoch:3d}/{cfg.num_epochs-1} | "
-                    f"J={J_val:9.3f} | Gamma={G_val:6.2f} | fluid_vf={vf_val:.4f} | g={g.item():+.4f}",
+                    f"J={J_val:9.3f} | Gamma={G_val:6.2f} | fluid_vf={vf_val:.4f} | g={g.item():+.4f}{ex_str}",
                     flush=True,
                 )
 
