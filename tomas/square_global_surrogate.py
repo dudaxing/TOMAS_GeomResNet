@@ -761,7 +761,7 @@ def run_square_global_optimization(
         net.load_state_dict(cfg.init_state_dict)
 
     optimizer = optim.Adam(net.parameters(), amsgrad=True, lr=cfg.lr)
-    use_ste = cfg.mode != "smooth_m2"
+    use_ste = cfg.mode not in ("smooth_m2", "ellipse", "fish_school")
 
     history = {
         "epoch": [],

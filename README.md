@@ -134,6 +134,34 @@ Key `Gen 4c` per-device breakthroughs (all audited against exact fixed-lattice $
 
 ---
 
+## Biomimetic Pure-Ellipse & Fish-School Restrictions for Gen 4b & Gen 4c (`scripts/17_biomimetic_ellipse_fish_gen4b_4c.py`)
+
+To remove 6-lobe flower/star motifs while preserving physical two-scale accuracy under `Gen 4b` & `Gen 4c`, two star-free biomimetic geometry modes were added to `DirectShapeNet` (`tomas/geom_optimizer.py`) **with zero retraining of `SquareGlobalSPDEnsemble`**:
+- **`ellipse` (Pure Streamlined Ellipses / Guide-Vane Cascades)**: $m_{\text{eff}} = 4$, $n_1 = n_2 = n_3 = 2.0$, $(a, b) \in [\text{min\_ab}, 0.75]$, $\theta \in [0, \pi]$ (unseen 100-shape rotated unit-cell audit: **`0.521%` med / `0.912%` P90**; geometric ceilings $\max v_f = 0.433$, $\max \Gamma = 70.0$ Diffuser / $74.6$ Bifurcated / $125.9$ Double Pipe).
+- **`fish_school` (Streamlined Hydrofoil / Teardrop Schools)**: $m_{\text{eff}} = 2$, $n_1 \in [2, 6]$, $n_2, n_3 \in [2, 5]$, $(a, b) \in [\text{min\_ab}, 0.75]$, $\theta \in [0, 2\pi]$ (unseen 100-shape rotated unit-cell audit: **`0.265%` med / `0.577%` P90**; geometric ceilings $\max v_f = 0.609$, $\max \Gamma = 83.0$ Diffuser / $88.6$ Bifurcated / $149.4$ Double Pipe).
+
+### 6-Task Biomimetic vs. Low-$m$ Flower Comparison (`Diffuser G=50/60`, `Bent Vol/Area`, `Bifurcated`, `Double Pipe Area`, `FRESH_SEED=2026`)
+
+| Variant | Rot. Unit Cell Frob | 6-Task Avg Cell Frob | 6-Task Avg Macro $J$ Err | Diffuser $\Gamma=60$ $J_{\text{pump}}$ | 6-Task Avg Explicit $J_{\text{pump}}$ | 6-Task Avg Vel $L_2$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **G4b Low-$m$ (Flowers)** | `0.47%` | `1.51%` | `2.02%` | `215.6` | `91.6` | `11.0%` |
+| **G4c Low-$m$ (Flowers)** | `0.47%` | `3.15%` | `0.06%` | **`46.4`** | **`32.4`** | `4.4%` |
+| **G4b Pure Ellipse** | `0.52%` | `1.85%` | `0.13%` | `420.1` | `153.9` | `8.9%` |
+| **G4c Pure Ellipse** | `0.52%` | `1.67%` | `0.16%` | `577.2` | `229.2` | `5.3%` |
+| **G4b Fish School** | **`0.27%`** | **`0.82%`** | **`0.01%`** (`200×` ↓ vs G4b) | `191.4` | `120.4` | `6.3%` |
+| **G4c Fish School** | **`0.27%`** | `0.96%` | `0.14%` | `134.0` (`67.2` @ $\Gamma=50$) | `81.3` | **`4.1%`** *(best overall)* |
+
+Key aesthetic-vs-physics takeaways:
+- **Eliminating `m_eff=6` flowers completely cures `Gen 4b`'s `Y`-spider gate exploit**: `G4b Fish School` drops 6-task macro $J$ error from `2.02%` $\to$ **`0.01%`** (`Diffuser G=60`: `10.68%` $\to$ `0.008%`) and `Vel L2` from `11.0%` $\to$ `6.3%`.
+- **Flow-aligned biomimetic guide-vane cascades under physical $\varepsilon^2$**: On **Bifurcated Pipe (`Ellipse G4b/G4c`)** and **Double Pipe (`Ellipse G4c`)**, the lower per-cell perimeter ceiling of pure ellipses physically forces sleek, rotating streamline cascades right across the flow domain (`Vel L2 = 5.3%–6.8%`).
+- **Best overall biomimetic fluid performance (`Fish School`)**: On **Bent Pipe** (`J_pump = 10.6–13.3`, `J err = 0.00%`, `Vel L2 = 1.7%–2.3%`) and **Double Pipe Area $\Gamma=80$** (`J_pump = 11.5` G4b / `13.6` G4c — **beating low-$m$ flowers' `17.7–18.0`** with graceful smooth nozzle curves and `Vel L2 = 4.7%`), `fish_school` matches or surpasses flower microstructures with zero cusp artifacts.
+
+![Biomimetic Diffuser Pure Ellipse vs Fish School](figures/fig_bio_01_diffuser_ellipse_vs_fish.png)
+![Biomimetic Bent, Bifurcated, and Double Pipe Comparison](figures/fig_bio_02_bent_bifurc_dblpipe_biomimetic.png)
+![Biomimetic Aesthetic vs Physics Trade-off Scorecard](figures/fig_bio_03_aesthetic_vs_physics_tradeoff.png)
+
+---
+
 ## Standalone Verification Study: Homogenized vs. Explicit Assembled Microstructures (`homog_vs_explicit_study/`)
 
 An isolated standalone verification module (`homog_vs_explicit_study/`) quantifies all 6 physical and numerical sources of discrepancy between homogenized effective permeability and explicitly assembled microstructures (two-scale $\varepsilon^2$ scaling, open-fluid single-pixel phantom drag, finite scale separation $\varepsilon = \Delta x / L$, fixed-lattice rotated full-tensor breakdown, Q1-Q1 PSPG energy balance $J_{\text{pump}} = J_{\text{visc}} + J_{\text{brink}} + J_{\text{stab}}$, and cell-to-cell spatial heterogeneity). See [homog_vs_explicit_study/README.md](homog_vs_explicit_study/README.md) for details.
@@ -153,10 +181,10 @@ TOMAS_GeomResNet/
 │   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble (v1/v2)
 │   ├── square_global_surrogate.py          # Fixed-lattice 200D lab-frame + guaranteed-SPD full-tensor surrogate (Gen 4)
 │   ├── optimizer.py                        # Latent-space multiscale topology optimization engine
-│   ├── geom_optimizer.py                   # Direct geometry optimizer (smooth_m2, smooth_low_m, full_6d)
+│   ├── geom_optimizer.py                   # Direct geometry optimizer (smooth_m2, smooth_low_m, ellipse, fish_school, full_6d)
 │   ├── plotting.py                         # Vectorized PolyCollection multiscale visualization helpers
 │   └── visualization.py                    # Universal full-scale explicit Stokes solver, cell audits & multi-field plotters
-├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 15)
+├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 17)
 │   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes
 │   ├── 02_train_vae_and_eval.py            # Train baseline 2D VAE & Table 1 audit
 │   ├── 03_exp_ideal_microstructure.py      # Sec 3.1 ideal microstructure search
@@ -172,7 +200,8 @@ TOMAS_GeomResNet/
 │   ├── 13_comprehensive_case_visualization.py # All-cases computation, 150x150 audits, explicit Stokes & 9-figure atlas
 │   ├── 14_train_square_global_spd.py       # 7D D4-augmented dataset, Square-Global SPD training & closed-loop AL
 │   ├── 15_square_global_spd_benchmarks.py  # Multi-gen fixed-lattice & explicit-Stokes benchmarks + 4 comparative figures
-│   └── 16_gen4c_coupled_existence_benchmarks.py # Gen 4c coupled binary existence-field benchmarks & G1->G4c evolution figs
+│   ├── 16_gen4c_coupled_existence_benchmarks.py # Gen 4c coupled binary existence-field benchmarks & G1->G4c evolution figs
+│   └── 17_biomimetic_ellipse_fish_gen4b_4c.py   # Biomimetic pure-ellipse & fish-school restrictions for Gen 4b & Gen 4c
 ├── homog_vs_explicit_study/                # Standalone homogenized-vs-explicit verification study (isolated)
 ├── data/                                   # Compact homogenized datasets (*.npz, ~1.7 MB total)
 ├── results/                                # Complete JSON audit & benchmark records

@@ -41,8 +41,10 @@ class DirectShapeNet(nn.Module):
         self.use_existence_field = use_existence_field
         self.min_ab = float(min_ab)
         self.ab_span = 0.75 - self.min_ab
-        if mode == "smooth_m2":
+        if mode in ("smooth_m2", "fish_school"):
             out_dim = 6
+        elif mode == "ellipse":
+            out_dim = 3  # (a, b, theta) with m=2 (m_eff=4), n1=n2=n3=2.0 -> exact mathematical ellipse!
         elif mode == "smooth_low_m":
             # Per-lobe independent shape heads: 3 lobes x (a,b,n1,n2,n3) = 15 + theta(1) + lobe_logits(3) = 19
             out_dim = 19
@@ -87,6 +89,24 @@ class DirectShapeNet(nn.Module):
             n2 = 0.5 + 9.5 * s[:, 3]
             n3 = 0.5 + 9.5 * s[:, 4]
             theta = np.pi * s[:, 5]
+        elif self.mode == "ellipse":
+            # Exact mathematical ellipses: (x/a)^2 + (y/b)^2 = 1 rotated by theta in [0, pi]
+            a = self.min_ab + self.ab_span * s[:, 0]
+            b = self.min_ab + self.ab_span * s[:, 1]
+            m = torch.full_like(a, 2.0)
+            n1 = torch.full_like(a, 2.0)
+            n2 = torch.full_like(a, 2.0)
+            n3 = torch.full_like(a, 2.0)
+            theta = np.pi * s[:, 2]
+        elif self.mode == "fish_school":
+            # Biomimetic streamlined fish / teardrop hydrofoil school (m_eff=2, strictly smooth convex-like)
+            a = self.min_ab + self.ab_span * s[:, 0]
+            b = self.min_ab + self.ab_span * s[:, 1]
+            m = torch.ones_like(a)
+            n1 = 2.0 + 4.0 * s[:, 2]    # [2.0, 6.0]: smooth rounded nose & tapered tail, zero cusps
+            n2 = 2.0 + 3.0 * s[:, 3]    # [2.0, 5.0]
+            n3 = 2.0 + 3.0 * s[:, 4]    # [2.0, 5.0]
+            theta = 2.0 * np.pi * s[:, 5]
         elif self.mode == "smooth_low_m":
             # 3 independent smooth parameter heads (k=0: m_eff=2, k=1: m_eff=4, k=2: m_eff=6)
             # Bounds: a,b in [min_ab, 0.75], n1 in [2.0, 10.0], n2,n3 in [2.0, 8.0] (strictly smooth, zero cusps/needles)
