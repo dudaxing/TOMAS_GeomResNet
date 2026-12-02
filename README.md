@@ -162,6 +162,44 @@ Key aesthetic-vs-physics takeaways:
 
 ---
 
+## Gen 5 (`ThermoFluid-SPD`): Physically Self-Consistent 2.5D Conjugate Heat Transfer Heat Sinks (`feat/thermofluid-heatsink`)
+
+Pure-fluid topology optimization (`Gen 4b/4c`) under exact physical $\varepsilon^2$ Darcy-Brinkman scaling exposed a fundamental modeling flaw of using **static geometric perimeter $\Gamma$** as a thermal proxy: parking high-perimeter flowers in stagnant dead zones minimizes fluid drag while **overheating worse than an empty bare floor** in real conjugate heat transfer (e.g., Double Pipe $\bar{T}_s = 0.2462$ vs. empty `0.1767`).
+
+**Gen 5 (`tomas/thermofluid_solver.py`, `scripts/18_thermofluid_heatsink_gen5.py`)** replaces the artificial static perimeter constraint with **real 2.5D Silicon-Water Conjugate Heat Transfer (CHT)** ($k_s/k_f = 150$, $\mathrm{Pe} = 400$, $H = 0.25$, $K_b = 0.8$, exact Shah–London one-sided bare-floor $\mathrm{Nu}_{D_h} = 5.385$) while keeping **unrestricted `smooth_low_m` ($m_{\text{eff}} \in \{2,4,6\}$)** and **exact physical $\varepsilon^2$ `Square-Global SPD`**:
+1. **First-Principles Full-Scale Explicit 2.5D CHT Verifier (`solve_explicit_2p5d_cht`)**: Resolves every super-shape solid fin pixel-by-pixel (`300×300` Diffuser, `256×256` Bifurcated, `378×252` Double Pipe) with Q1-Q1 Stokes-Brinkman + coupled 2-layer Q1-ADR/SUPG baseplate/channel CHT (zero empirical fin-Nusselt closures; energy conservation error `0.02%–2.78%`).
+2. **Differentiable Macro 2-Layer Thermal Solver with Exact Coupled Adjoint (`MacroThermoFluid2LayerSolver`)**: Built 1-to-1 on `FastFluidSolver`'s Q2 velocity nodes with persistent PARDISO (`mtype=11`) and exact transpose adjoint backpropagating seamlessly into `_FastStokesSolveFn`, `SquareGlobalSPDEnsemble`, and `DirectShapeNet` (**FD grad check: `a = 1.2e-8`, `b = 1.9e-8`, `θ = 6.7e-8`, `χ = 3.0e-8`**).
+3. **Zero-Fitting Physics Closure**: Series vertical fin-conduction + lateral convective resistance matches first-principles explicit `300×300` CHT across canonical arrays & all 5 `Gen 5` Pareto points to **`0.58%–2.70%`** on mean chip temperature (`2.15%–4.63%` field $L_2$) and **`0.00%–0.15%`** surrogate macro $J$ error.
+
+### Cross-Device First-Principles Explicit 2.5D CHT Scorecard (`FRESH_SEED=2026`, Unrestricted `smooth_low_m`)
+
+| Device & Design Variant | Surr $J$ Err | Hom-Exp $T_s$ Err | Hom-Exp $T_s$ $L_2$ | Explicit $J_{\text{pump}}$ | Explicit $\bar{T}_s$ (or $T_{s,w}$) | Explicit $T_{s,\max}$ | Autonomous Lobes ($m_2 / m_4 / m_6$) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Diffuser Uniform — Empty Bare Floor** | `0.00%` | `0.13%` | `0.15%` | `12.3` | `0.1092` | `0.1299` | `0 / 0 / 0` |
+| **Diffuser Uniform — Gen 4c (Pure Fluid, G=60)** | `0.00%` | `3.46%` | `5.05%` | `46.3` | `0.0938` | `0.1215` | `0 / 12 / 108` |
+| **Diffuser Uniform — Gen 4a ($\varepsilon=1$, G=60)** | `0.00%` | `14.05%` | `14.21%` | `368.7` | `0.0665` | `0.1104` | `0 / 153 / 72` |
+| **Diffuser Uniform — Gen 5 Low-Power (`wP=0.75`)** | **`0.00%`** | `2.70%` | `3.00%` | **`78.5`** (`4.7×` ↓ vs G4a) | **`0.0455`** (`-32%` vs G4a) | `0.0642` | `80 / 0 / 0` |
+| **Diffuser Uniform — Gen 5 Low-Med (`wP=0.52`)** | `0.10%` | **`0.64%`** | **`2.15%`** | `181.2` (`2.0×` ↓ vs G4a) | **`0.0340`** (`2.0×` ↓ vs G4a) | `0.0519` | `72 / 20 / 0` |
+| **Diffuser Uniform — Gen 5 Balanced (`wP=0.28`)** | `0.15%` | `0.75%` | `2.38%` | `448.0` | **`0.0273`** (`3.4×` ↓ vs G4c) | `0.0519` | `86 / 70 / 42` |
+| **Diffuser Uniform — Gen 5 High-Cool (`wP=0.03`)** | `0.15%` | **`0.58%`** | `4.63%` | `1554.4` | **`0.0147`** (**`6.4×` ↓ vs G4c**) | **`0.0293`** | `22 / 182 / 21` |
+| **Diffuser Dual Hotspot — Gen 4c (Pure Fluid)** | `0.00%` | `4.38%` | `6.00%` | `46.3` | `0.1084` | `0.1370` | `0 / 12 / 108` |
+| **Diffuser Dual Hotspot — Gen 5 Hotspot Balanced** | `0.32%` | `1.94%` | `3.24%` | `388.3` | **`0.0280`** (`3.9×` ↓) | **`0.0387`** (`3.5×` ↓) | `114 / 0 / 0` *(bow-wave)* |
+| **Diffuser Dual Hotspot — Gen 5 Hotspot High-Cool** | `0.09%` | `2.32%` | `3.43%` | `1031.1` | **`0.0185`** (**`5.9×` ↓**) | **`0.0249`** (**`5.5×` ↓**) | `47 / 145 / 33` |
+| **Bifurcated 16×16 — Gen 4c (Pure Fluid)** | `0.00%` | `6.78%` | `7.60%` | `51.8` | `0.0987` | `0.1296` | `0 / 0 / 143` |
+| **Bifurcated 16×16 — Gen 5 High-Cool (`wP=0.04`)** | `0.09%` | `3.06%` | `3.58%` | `623.1` | **`0.0232`** (**`4.3×` ↓**) | **`0.0425`** | **`12 / 229 / 15`** (`89.5%` vanes) |
+| **Double Pipe 27×18 — Gen 4c (Pure Fluid Area=80)** | `0.00%` | `4.45%` | `8.53%` | `18.3` | `0.2462` *(worse than empty!)* | `0.3404` | `0 / 0 / 240` |
+| **Double Pipe 27×18 — Gen 5 Balanced (`wP=0.28`)** | `0.07%` | **`0.44%`** | **`2.54%`** | `168.4` | **`0.0941`** (`2.6×` ↓) | `0.1741` | `288 / 178 / 0` |
+| **Double Pipe 27×18 — Gen 5 High-Cool (`wP=0.05`)** | `0.48%` | `5.84%` | `6.49%` | `316.4` | **`0.0865`** (**`2.85×` ↓**) | **`0.1599`** | **`28 / 458 / 0`** (`94.2%` vanes) |
+
+Key physical breakthrough: **with zero shape restrictions, real thermo-fluid advection-diffusion physics autonomously suppresses dead-zone 6-lobe flowers (`0` flowers on Double Pipe & low-power Diffuser) and regenerates flow-aligned, spatially graded streamlined vane cascades (`81%–94%` $m_{\text{eff}}=4$ vanes at high cooling, and aerodynamic bow-wave/V-chevron flow-steering hydrofoil arrays under pumping budgets & off-center hotspots)**!
+
+![Gen 5 CHT Verification and Legacy Audit](figures/fig_gen5_01_cht_verification_and_legacy_audit.png)
+![Gen 5 Diffuser Thermo-Fluid Pareto Frontier](figures/fig_gen5_02_diffuser_thermofluid_pareto.png)
+![Gen 5 Dual Off-Center Hotspot Flow-Steering Heat Sink](figures/fig_gen5_03_hotspot_flow_steering_heatsink.png)
+![Gen 5 Multi-Device Cold Plates and Scorecard](figures/fig_gen5_04_multidevice_heatsinks_and_scorecard.png)
+
+---
+
 ## Standalone Verification Study: Homogenized vs. Explicit Assembled Microstructures (`homog_vs_explicit_study/`)
 
 An isolated standalone verification module (`homog_vs_explicit_study/`) quantifies all 6 physical and numerical sources of discrepancy between homogenized effective permeability and explicitly assembled microstructures (two-scale $\varepsilon^2$ scaling, open-fluid single-pixel phantom drag, finite scale separation $\varepsilon = \Delta x / L$, fixed-lattice rotated full-tensor breakdown, Q1-Q1 PSPG energy balance $J_{\text{pump}} = J_{\text{visc}} + J_{\text{brink}} + J_{\text{stab}}$, and cell-to-cell spatial heterogeneity). See [homog_vs_explicit_study/README.md](homog_vs_explicit_study/README.md) for details.
@@ -180,11 +218,12 @@ TOMAS_GeomResNet/
 │   ├── enhanced_surrogate.py               # On-manifold calibrated 2D VAE (Calibrated2DVAE)
 │   ├── geom_resnet_surrogate.py            # Zero-bottleneck DifferentiableGeometryLayer + GeomResNetEnsemble (v1/v2)
 │   ├── square_global_surrogate.py          # Fixed-lattice 200D lab-frame + guaranteed-SPD full-tensor surrogate (Gen 4)
+│   ├── thermofluid_solver.py               # Explicit 2.5D CHT verifier + differentiable 2-layer macro CHT adjoint solver (Gen 5)
 │   ├── optimizer.py                        # Latent-space multiscale topology optimization engine
 │   ├── geom_optimizer.py                   # Direct geometry optimizer (smooth_m2, smooth_low_m, ellipse, fish_school, full_6d)
 │   ├── plotting.py                         # Vectorized PolyCollection multiscale visualization helpers
 │   └── visualization.py                    # Universal full-scale explicit Stokes solver, cell audits & multi-field plotters
-├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 17)
+├── scripts/                                # Numbered reproducible experiment pipeline (01 -> 18)
 │   ├── 01_generate_dataset.py              # Generate 7,000 homogenized super-shapes
 │   ├── 02_train_vae_and_eval.py            # Train baseline 2D VAE & Table 1 audit
 │   ├── 03_exp_ideal_microstructure.py      # Sec 3.1 ideal microstructure search
@@ -201,7 +240,8 @@ TOMAS_GeomResNet/
 │   ├── 14_train_square_global_spd.py       # 7D D4-augmented dataset, Square-Global SPD training & closed-loop AL
 │   ├── 15_square_global_spd_benchmarks.py  # Multi-gen fixed-lattice & explicit-Stokes benchmarks + 4 comparative figures
 │   ├── 16_gen4c_coupled_existence_benchmarks.py # Gen 4c coupled binary existence-field benchmarks & G1->G4c evolution figs
-│   └── 17_biomimetic_ellipse_fish_gen4b_4c.py   # Biomimetic pure-ellipse & fish-school restrictions for Gen 4b & Gen 4c
+│   ├── 17_biomimetic_ellipse_fish_gen4b_4c.py   # Biomimetic pure-ellipse & fish-school restrictions for Gen 4b & Gen 4c
+│   └── 18_thermofluid_heatsink_gen5.py          # Gen 5 coupled 2.5D CHT heat sink benchmarks, hotspot steering & 4 figures
 ├── homog_vs_explicit_study/                # Standalone homogenized-vs-explicit verification study (isolated)
 ├── data/                                   # Compact homogenized datasets (*.npz, ~1.7 MB total)
 ├── results/                                # Complete JSON audit & benchmark records
